@@ -240,6 +240,11 @@ You do not need to start Kokoro, or even Docker, by hand.
   or just the API.
 - **Every build** calls the same check first, so a build cannot get halfway in
   and then fail on a dead connection.
+- **While it comes up** the panel shows each step with a spinner: Docker
+  starting, the first download of the Kokoro image (about 12 GB, with a bar
+  counting its parts), the container starting. If Docker is not installed it
+  links to the Docker Desktop download. A build shows its own step list and
+  elapsed time, with the full log under Show details.
 
 If Docker Desktop is closed it is launched and waited for (up to 3 minutes), then
 `docker start kokoro-ui` runs, then it waits for the API. If the container has

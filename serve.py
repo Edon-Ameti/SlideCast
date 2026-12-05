@@ -103,15 +103,50 @@ VOICES = ["af_sky", "af_heart", "af_bella", "af_nicole", "af_sarah", "af_nova",
           "pf_dora", "pm_alex", "pm_santa",
           "hf_alpha", "hf_beta", "hm_omega", "hm_psi"]
 
-JOB = {"running": False, "kind": None, "log": [], "error": None, "result": None}
+JOB = {"running": False, "kind": None, "log": [], "error": None, "result": None,
+       "started": None}
 
 
 def reset_job(kind="build"):
-    JOB.update(running=True, kind=kind, log=[], error=None, result=None)
+    JOB.update(running=True, kind=kind, log=[], error=None, result=None,
+               started=time.time())
 
 
 def log(message):
     JOB["log"].append(str(message))
+
+
+BUILD_STEPS = ["Voice engine", "Voice", "Slides", "Subtitles", "Video"]
+
+
+def build_progress(lines):
+    """Which step of BUILD_STEPS the build log has reached, for the page.
+
+    step is an index into BUILD_STEPS, or len(BUILD_STEPS) once done. part is
+    [done, total] where the step can be counted, such as slides rendered.
+    """
+    step, part, detail = 0, None, ""
+    for line in lines:
+        text = line.strip()
+        reached = (1 if text.startswith(("generating speech", "using the voice already")) else
+                   2 if text == "rendering slides" else
+                   3 if text.startswith(("aligning words", "reusing the word alignment",
+                                         "subtitles:")) else
+                   4 if text == "encoding" else
+                   5 if text.startswith("done:") else None)
+        if reached is not None and reached > step:
+            step, part, detail = reached, None, ""
+            continue
+        if step == 0:
+            detail = text
+            parts = re.match(r"Downloading Kokoro: (\d+) of (\d+) parts", text)
+            part = [int(parts[1]), int(parts[2])] if parts else None
+        elif step in (1, 2):
+            slide = re.match(r"(rendering )?slide (\d+)/(\d+)", text)
+            if slide and bool(slide[1]) == (step == 2):
+                part = [int(slide[2]), int(slide[3])]
+                detail = f"slide {slide[2]} of {slide[3]}"
+    return {"names": BUILD_STEPS, "step": step, "part": part, "detail": detail}
 
 
 def write_inputs(payload):
@@ -192,7 +227,7 @@ def job(payload):
             raise RuntimeError("Slide gap must be at least twice the fade length, "
                                "or the fade would cover speech.")
         # Bring Kokoro up rather than failing halfway through the build.
-        state = kokoro.ensure(log)
+        state = kokoro.ensure(log, wait_for_other_start=True)
         if not state["ok"]:
             raise RuntimeError(state["error"])
         key = voice_key(payload)
@@ -237,7 +272,7 @@ def voice_job(payload):
             log("that voice is already generated")
             JOB["result"] = {"cached": True}
             return
-        state = kokoro.ensure(log)
+        state = kokoro.ensure(log, wait_for_other_start=True)
         if not state["ok"]:
             raise RuntimeError(state["error"])
         slides = d.parse_script(opts.script)
@@ -399,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/ai/providers":
             return self.send(200, json.dumps(ai.PROVIDERS))
         if route == "/status":
-            return self.send(200, json.dumps(JOB))
+            return self.send(200, json.dumps({**JOB, "progress": build_progress(JOB["log"])}))
         if route == "/kokoro":
             # The page passes the URL its own field holds, so the status line
             # reports on the Kokoro the build will actually call.
@@ -669,18 +704,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/kokoro/start":
             # If the startup thread already holds the lock, wait for it rather
-            # than telling the user their click failed.
-            result = kokoro.ensure(log=lambda m: None)
-            if not result.get("ok") and "already being started" in str(result.get("error")):
-                for _ in range(60):
-                    time.sleep(2)
-                    if kokoro.api_alive():
-                        result = {"ok": True, "action": "started"}
-                        break
-                else:
-                    result = {"ok": False,
-                              "error": "Kokoro was already being started but has "
-                                       "not answered yet. Give it a moment."}
+            # than telling the user their click failed. The page shows its
+            # progress meanwhile.
+            result = kokoro.ensure(log=lambda m: None, wait_for_other_start=True)
             return self.send(200, json.dumps(result))
 
         if route == "/session":

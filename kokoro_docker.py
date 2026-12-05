@@ -2,6 +2,7 @@
 """Bring Kokoro up before a build needs it, launching Docker Desktop if it is closed."""
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -25,6 +26,13 @@ RUN_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Docker" / "run"
 # race each other and can leave a socket behind in RUN_DIR that Docker then
 # refuses to start on top of.
 _gate = threading.Lock()
+
+# What a start that is under way is doing right now, so the page can show it:
+# {"step", "message"} plus "done"/"total" parts while the image downloads.
+# None when nothing is being started.
+starting = None
+
+DOCKER_DOWNLOAD = "https://www.docker.com/products/docker-desktop/"
 
 
 def current_port():
@@ -95,6 +103,15 @@ def _docker(*args, timeout=25):
         return None
 
 
+def docker_installed():
+    return bool(shutil.which("docker")) or DESKTOP.exists()
+
+
+def image_present():
+    result = _docker("image", "inspect", "--format", "{{.Id}}", IMAGE, timeout=20)
+    return bool(result and result.returncode == 0)
+
+
 def docker_alive():
     result = _docker("info", "--format", "{{.ServerVersion}}", timeout=20)
     return bool(result and result.returncode == 0)
@@ -120,6 +137,11 @@ def status(url=None):
         # ever asked about a container.
         return {"api": True, "docker": True, "container": "running",
                 "port": current_port(), "url": url or convert_url()}
+    now = starting
+    if now:
+        # A start is under way and already asking Docker, so do not ask too.
+        return {"api": False, "docker": None, "container": "unknown", "starting": now,
+                "port": current_port(), "url": url or (convert_url() if _found else None)}
     docker = docker_alive()
     if docker:
         found = discover()
@@ -128,10 +150,18 @@ def status(url=None):
             if url is None and api_alive():
                 return {"api": True, "docker": True, "container": "running",
                         "port": current_port(), "url": convert_url()}
-    return {"api": False, "docker": docker,
-            "container": container_state() if docker else "unknown",
-            "port": current_port(),
-            "url": url or (convert_url() if _found else None)}
+    answer = {"api": False, "docker": docker,
+              "container": container_state() if docker else "unknown",
+              "port": current_port(),
+              "url": url or (convert_url() if _found else None)}
+    if docker and answer["container"] == "missing":
+        answer["image"] = image_present()
+    if not docker:
+        answer["installed"] = docker_installed()
+        answer["download"] = DOCKER_DOWNLOAD
+        # Opened by hand and still coming up, rather than closed.
+        answer["desktop_starting"] = answer["installed"] and desktop_running()
+    return answer
 
 
 def clear_stale_sockets():
@@ -213,21 +243,95 @@ def desktop_stalled(seconds):
             "process is no longer running, so it likely failed or was closed.")
 
 
-def ensure(log=print, wait_docker=180, wait_api=120, may_start_desktop=True):
+def ensure(log=print, wait_docker=180, wait_api=120, may_start_desktop=True,
+           wait_for_other_start=False):
     """Return {ok, action} or {ok: False, error}. Safe to call when already up.
 
     may_start_desktop=False will start a stopped container but never launch
     Docker Desktop itself, which is what the server does on startup: a restart
     should not drag a closed Docker back up behind the user.
+
+    wait_for_other_start=True waits out a start already under way, such as the
+    first download, instead of failing because one is running.
     """
     if api_alive():
         return {"ok": True, "action": "already running"}
     if not _gate.acquire(blocking=False):
-        return {"ok": False, "error": "Kokoro is already being started."}
+        if not wait_for_other_start:
+            return {"ok": False, "error": "Kokoro is already being started."}
+        log("Kokoro is already being started, waiting for that to finish")
+        _gate.acquire()
+        if api_alive():
+            _gate.release()
+            return {"ok": True, "action": "already running"}
+    global starting
     try:
         return _ensure(log, wait_docker, wait_api, may_start_desktop)
     finally:
+        starting = None
         _gate.release()
+
+
+def _report(log, step, message, **parts):
+    """Log a step and keep it where status() can hand it to the page."""
+    global starting
+    starting = {"step": step, "message": message, **parts}
+    log(message)
+
+
+def pull_image(log, timeout=4 * 3600):
+    """Download the Kokoro image, counting its parts as Docker finishes them.
+
+    Returns None on success or the error text. A plain `docker run` would
+    download it too, but silently, for many minutes.
+    """
+    global starting
+    _report(log, "download", "Downloading Kokoro. This happens once and takes a while")
+    try:
+        process = subprocess.Popen(["docker", "pull", IMAGE], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True,
+                                   encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"docker pull could not start: {exc}"
+    too_slow = threading.Event()
+
+    def stop_slow_pull():
+        too_slow.set()
+        process.kill()
+
+    timer = threading.Timer(timeout, stop_slow_pull)
+    timer.start()
+    parts, finished, tail = set(), set(), []
+    try:
+        for line in process.stdout:
+            tail = (tail + [line.strip()])[-5:]
+            part, _, state = line.strip().partition(": ")
+            if state in LAYER_STATES:
+                if state in ("Pulling fs layer", "Waiting", "Already exists"):
+                    parts.add(part)
+                if state in ("Pull complete", "Already exists") and part in parts:
+                    if part not in finished:
+                        finished.add(part)
+                        _report(log, "download", f"Downloading Kokoro: {len(finished)} of "
+                                f"{len(parts)} parts done", done=len(finished), total=len(parts))
+                elif starting.get("total") != len(parts):
+                    starting = {**starting, "done": len(finished), "total": len(parts)}
+        process.wait()
+    finally:
+        timer.cancel()
+    if too_slow.is_set():
+        return (f"The Kokoro download took longer than {timeout / 3600:g} hours and was "
+                "stopped. Docker keeps the parts it finished, so starting again carries on.")
+    if process.returncode != 0:
+        return "docker pull failed: " + (" ".join(tail) or f"exit code {process.returncode}")
+    return None
+
+
+# How `docker pull` reports each part of the image when it is not in a terminal.
+# Only a part first seen as waiting or already there is a layer to count; the
+# image's small config file shows up as "Download complete" alone.
+LAYER_STATES = {"Pulling fs layer", "Waiting", "Downloading", "Verifying Checksum",
+                "Download complete", "Extracting", "Pull complete", "Already exists"}
 
 
 def _ensure(log, wait_docker, wait_api, may_start_desktop):
@@ -236,6 +340,11 @@ def _ensure(log, wait_docker, wait_api, may_start_desktop):
         if not may_start_desktop:
             return {"ok": False, "error": "Docker is not running."}
         if not DESKTOP.exists():
+            if not docker_installed():
+                return {"ok": False,
+                        "error": "Docker is not installed. Kokoro, the voice, runs inside "
+                                 f"Docker: install Docker Desktop from {DOCKER_DOWNLOAD}, "
+                                 "open it once, then try again."}
             return {"ok": False,
                     "error": "Docker is not running, and Docker Desktop was not found at "
                              f"{DESKTOP}. Start Docker yourself, then try again."}
@@ -243,7 +352,8 @@ def _ensure(log, wait_docker, wait_api, may_start_desktop):
         if cleared:
             log("moved aside stale socket folders Docker could not delete: "
                 + ", ".join(cleared))
-        log("Docker is not running. Starting Docker Desktop, this takes a moment")
+        _report(log, "docker", "Docker is not running. Starting Docker Desktop, "
+                "this takes a moment")
         try:
             # Fully detached. As a child of this server it can be dragged down
             # when the server is killed, and a half-started Docker leaves
@@ -274,24 +384,27 @@ def _ensure(log, wait_docker, wait_api, may_start_desktop):
 
     state = container_state()
     if state == "missing":
-        log(f"No Kokoro container yet, creating {CONTAINER}")
-        # Long timeout: this pulls the image the first time.
+        if not image_present():
+            failed = pull_image(log)
+            if failed:
+                return {"ok": False, "error": failed}
+        _report(log, "container", f"No Kokoro container yet, creating {CONTAINER}")
         result = _docker("run", "-d", "--name", CONTAINER,
-                         "-p", f"{DEFAULT_PORT}:{DEFAULT_PORT}", IMAGE, timeout=900)
+                         "-p", f"{DEFAULT_PORT}:{DEFAULT_PORT}", IMAGE, timeout=120)
         if not result or result.returncode != 0:
             return {"ok": False, "error": "docker run failed: " +
                     (result.stderr.strip() if result else "no response from docker")}
         _found = (CONTAINER, DEFAULT_PORT)
         done.append("created the container")
     elif state != "running":
-        log(f"Starting the {name} container")
+        _report(log, "container", f"Starting the {name} container")
         result = _docker("start", name, timeout=90)
         if not result or result.returncode != 0:
             return {"ok": False, "error": "docker start failed: " +
                     (result.stderr.strip() if result else "no response from docker")}
         done.append("started the container")
 
-    log("Waiting for Kokoro to answer")
+    _report(log, "api", "Waiting for Kokoro to answer")
     deadline = time.time() + wait_api
     while time.time() < deadline:
         if api_alive():
