@@ -194,22 +194,32 @@ class ProviderTest(unittest.TestCase):
             ai.list_models({"provider": "anthropic", "key": "sk-test", "base_url": self.base})
         self.assertIn("did not accept the API key", str(caught.exception))
 
-    def test_key_test_still_lists_models_when_the_model_is_wrong(self):
+    def ask_page(self, settings):
         import serve
-        from unittest import mock
         from urllib import request as urlrequest
         page = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
         threading.Thread(target=page.serve_forever, daemon=True).start()
         self.addCleanup(page.server_close)
         self.addCleanup(page.shutdown)
+        with urlrequest.urlopen(urlrequest.Request(
+                f"http://127.0.0.1:{page.server_port}/ai/test",
+                data=json.dumps({"ai": settings}).encode()), timeout=10) as answer:
+            return json.loads(answer.read())
+
+    def test_key_test_without_a_model_asks_to_pick_one(self):
+        result = self.ask_page({"provider": "compatible", "key": "gsk-test", "model": "",
+                                "base_url": self.base + "/openai/v1"})
+        self.assertEqual(result, {"ok": True, "pick": True,
+                                  "models": ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]})
+        self.assertEqual([s["path"] for s in FakeService.seen], ["/openai/v1/models"])
+
+    def test_key_test_still_lists_models_when_the_model_is_wrong(self):
+        from unittest import mock
         settings = {"provider": "compatible", "key": "gsk-test", "model": "gone-model",
                     "base_url": self.base + "/openai/v1"}
         with mock.patch.object(ai, "complete",
                                side_effect=ai.AIError("does not know that model")):
-            with urlrequest.urlopen(urlrequest.Request(
-                    f"http://127.0.0.1:{page.server_port}/ai/test",
-                    data=json.dumps({"ai": settings}).encode()), timeout=10) as answer:
-                result = json.loads(answer.read())
+            result = self.ask_page(settings)
         self.assertFalse(result["ok"])
         self.assertIn("does not know that model", result["error"])
         self.assertEqual(result["models"], ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"])

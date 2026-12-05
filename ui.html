@@ -655,10 +655,10 @@ $("aiTest").onclick = async () => {
     .then(x => x.json()).catch(() => ({ok: false, error: "SlideCast did not answer."}));
   $("aiTest").disabled = false;
   setAiModels(r.models || [], $("aiModel").value);
+  if (r.pick) return aiNote("", `The key works. Now pick a model from the Model list.`);
   aiNote(r.ok ? "ok" : "bad", r.ok
     ? `The key works. The model answered: <b>${escapeAttr(r.reply)}</b>`
-    : escapeAttr(r.error) + ((r.models || []).length
-      ? " <b>Pick another model from the Model list.</b>" : ""));
+    : escapeAttr(r.error));
 };
 
 $("aiWrite").onclick = async () => {

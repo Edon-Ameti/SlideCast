@@ -463,6 +463,11 @@ class Handler(BaseHTTPRequestHandler):
                 models = ai.list_models(settings)
             except ai.AIError:
                 models = []
+            # No model picked yet and the list loaded: the key works, and
+            # picking one is the next step rather than an error.
+            provider = ai.PROVIDERS.get(settings.get("provider"), {})
+            if models and not ((settings.get("model") or "").strip() or provider.get("model")):
+                return self.send(200, json.dumps({"ok": True, "pick": True, "models": models}))
             try:
                 reply = ai.complete(settings, "Reply with the single word OK.",
                                     "Are you there?", timeout=60)
