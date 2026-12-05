@@ -148,7 +148,7 @@ def complete(settings, system, prompt, timeout=300):
     provider, label, key, base = _resolve_service(settings)
     model = (settings.get("model") or "").strip() or PROVIDERS[provider]["model"]
     if not model:
-        raise AIError("Type the name of the model to use.")
+        raise AIError("Click Test the key, then pick a model from the Model list.")
 
     if provider == "anthropic":
         body = {"model": model, "max_tokens": 16000, "system": system,

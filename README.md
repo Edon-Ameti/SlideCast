@@ -302,9 +302,9 @@ turns it into a deck and a script and drops both into Inputs.
 It works with **Claude**, **OpenAI**, **Google Gemini**, or anything that speaks
 OpenAI's chat format at an address you give: OpenRouter, Groq, Mistral,
 DeepSeek, or a local Ollama or LM Studio, which needs no key and costs nothing.
-The model box is filled with a suggestion for the chosen service. **Test the
-key** also asks the service which models your key can use and offers them in a
-list under the box; pick one, or type any model name yourself.
+The model list starts with a suggestion for the chosen service. **Test the
+key** also asks the service which models your key can use and fills the list
+with them, so you pick the model instead of typing its name.
 
 For Groq's free plan, choose OpenAI-compatible, put
 `https://api.groq.com/openai/v1` as the address and `openai/gpt-oss-120b` as the
