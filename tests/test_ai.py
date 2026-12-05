@@ -74,6 +74,15 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(sent["body"]["fallbacks"], "default")
         self.assertNotIn("temperature", sent["body"])
 
+    def test_claude_fable_5_2_takes_the_fallback(self):
+        self.ask("anthropic", model="claude-fable-5-2")
+        self.assertEqual(FakeService.seen[0]["body"]["fallbacks"], "default")
+
+    def test_default_models_are_current(self):
+        # gpt-6-astra never existed and gemini-4-argon is retired on 2026-12-15.
+        self.assertEqual(ai.PROVIDERS["openai"]["model"], "gpt-6.2-astra")
+        self.assertEqual(ai.PROVIDERS["gemini"]["model"], "gemini-4-hydrogen")
+
     def test_claude_model_without_fallback(self):
         self.ask("anthropic", model="claude-haiku-5-5")
         sent = FakeService.seen[0]

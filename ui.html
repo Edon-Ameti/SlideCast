@@ -629,7 +629,7 @@ function aiSettings() {
 function aiProviderChanged(keepModel) {
   const p = AI_PROVIDERS[$("aiProvider").value] || {};
   if (!keepModel || !$("aiModel").value) $("aiModel").value = p.model || "";
-  $("aiModel").placeholder = p.model ? "" : "e.g. llama3.3 or openai/gpt-6-astra";
+  $("aiModel").placeholder = p.model ? "" : "e.g. llama3.3 or openai/gpt-oss-120b";
   $("aiBaseWrap").hidden = $("aiProvider").value !== "compatible";
 }
 $("aiProvider").onchange = () => { aiProviderChanged(false); saveSession(); };

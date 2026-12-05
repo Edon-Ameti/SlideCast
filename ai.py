@@ -18,9 +18,9 @@ from urllib import request as urlrequest
 PROVIDERS = {
     "anthropic": {"label": "Claude (Anthropic)", "model": "claude-opus-5-5",
                   "base_url": "https://api.anthropic.com"},
-    "openai": {"label": "OpenAI", "model": "gpt-6-astra",
+    "openai": {"label": "OpenAI", "model": "gpt-6.2-astra",
                "base_url": "https://api.openai.com/v1"},
-    "gemini": {"label": "Google Gemini", "model": "gemini-4-argon",
+    "gemini": {"label": "Google Gemini", "model": "gemini-4-hydrogen",
                "base_url": "https://generativelanguage.googleapis.com"},
     "compatible": {"label": "OpenAI-compatible (OpenRouter, Groq, Ollama...)", "model": "",
                    "base_url": ""},
@@ -28,8 +28,8 @@ PROVIDERS = {
 
 # Claude models that take the server-side fallback: if a safety check declines
 # the request, the API retries it on another model inside the same call.
-CLAUDE_FALLBACK_MODELS = {"claude-fable-5-1", "claude-opus-5-5", "claude-opus-5",
-                          "claude-sonnet-5-5"}
+CLAUDE_FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5",
+                          "claude-opus-5", "claude-sonnet-5-5"}
 
 
 class AIError(RuntimeError):
