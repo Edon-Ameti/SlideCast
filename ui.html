@@ -781,10 +781,11 @@ function showCost(cost) {
     ? `Its <a href="${cost.pricing_url}" target="_blank" rel="noopener">price page</a> is the
        final word.` : "Check your service's own price page.";
   $("costTotal").innerHTML = cost.usd
-    ? `<div class="status">Usual cost: <b>${dollars(cost.usd.usual)}</b>. The most it could
-         cost: <b>${dollars(cost.usd.most)}</b>, if every call needs its second try and writes
-         the longest answer.</div>
-       <p class="hint">Prices as of December 2026. ${page} On a free plan, such as Groq's or
+    ? `<div class="status">Usual cost: <b>${dollars(cost.usd.usual)}</b>. ${cost.capped
+         ? "The most it could cost" : "If every answer runs long"}:
+         <b>${dollars(cost.usd.most)}</b>, when every call needs its second try and writes
+         ${cost.capped ? "the longest answer allowed" : "16,000 tokens"}.</div>
+       <p class="hint">Prices as of ${cost.prices_checked}. ${page} On a free plan, such as Groq's or
          Gemini's free tier, it costs nothing within the day's allowance.</p>`
     : `<div class="status warn">SlideCast doesn't know this model's price. It will use about
          <b>${count(t.usual.in + t.usual.out)}</b> tokens, and at most about

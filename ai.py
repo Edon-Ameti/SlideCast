@@ -32,8 +32,13 @@ CLAUDE_FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5
                           "claude-opus-5", "claude-sonnet-5-5"}
 
 
+# The longest answer one call may write. Claude, OpenAI and Gemini are held to
+# it; OpenAI-compatible services are not, because a large max_tokens trips
+# Groq's free tokens-per-minute limit. The cost estimate's "at most" uses it.
+MAX_OUTPUT_TOKENS = 16000
+
 # Dollars per million tokens, (input, output), from each provider's price page
-# on 2026-12-05. Output includes the tokens a model spends thinking. Groq's
+# on 2026-12-05 (PRICES_CHECKED, shown to the user). Output includes the tokens a model spends thinking. Groq's
 # are keyed "groq:" because the same model costs differently elsewhere. Gemini
 # Flash 3.6 / 3.8 take their 2027 price, so the estimate does not run low.
 PRICES = {
@@ -46,6 +51,7 @@ PRICES = {
     "gemini-3.6-flash": (1.50, 7.50), "gemini-3.5-flash-lite": (0.30, 2.50),
     "groq:openai/gpt-oss-120b": (0.33, 0.71), "groq:openai/gpt-oss-20b": (0.17, 0.36),
 }
+PRICES_CHECKED = "December 2026"
 PRICE_PAGES = {
     "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
     "openai": "https://developers.openai.com/api/docs/pricing",
@@ -173,7 +179,7 @@ def complete(settings, system, prompt, timeout=300):
         raise AIError("Click Test the key, then pick a model from the Model list.")
 
     if provider == "anthropic":
-        body = {"model": model, "max_tokens": 16000, "system": system,
+        body = {"model": model, "max_tokens": MAX_OUTPUT_TOKENS, "system": system,
                 "messages": [{"role": "user", "content": prompt}]}
         headers = _auth_headers(provider, key)
         if model in CLAUDE_FALLBACK_MODELS:
@@ -187,7 +193,8 @@ def complete(settings, system, prompt, timeout=300):
 
     if provider == "gemini":
         body = {"systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}]}
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": MAX_OUTPUT_TOKENS}}
         data = _request_json(f"{base}/v1beta/models/{model}:generateContent",
                         _auth_headers(provider, key), body, label, timeout)
         candidates = data.get("candidates") or []
@@ -199,7 +206,8 @@ def complete(settings, system, prompt, timeout=300):
 
     # OpenAI's own models are served through its Responses API.
     if provider == "openai":
-        body = {"model": model, "instructions": system, "input": prompt}
+        body = {"model": model, "instructions": system, "input": prompt,
+                "max_output_tokens": MAX_OUTPUT_TOKENS}
         data = _request_json(f"{base}/responses", _auth_headers(provider, key), body, label,
                         timeout)
         parts = [part for item in data.get("output") or [] if item.get("type") == "message"
@@ -263,14 +271,14 @@ DECK_TOKENS_PER_SLIDE = 250         # a slide's JSON with its narration
 NARRATION_TOKENS_PER_SLIDE = 150    # the script a translation sends and gets back
 SLIDE_TEXT_TOKENS_PER_SLIDE = 60    # heading, supporting line and bullets
 THINKING_TOKENS = 2000              # what a model usually spends thinking first
-MOST_OUTPUT_TOKENS = 16000          # the longest answer counted for "at most"
 
 
 def estimate_cost(settings, topic, slide_count, translate=False, translate_slides=False):
     """The usual and the highest cost of writing a deck, and translating it if
     asked, from the length of what is sent. "At most" is every call failing
     once, being sent back with its answer, and both answers running to
-    MOST_OUTPUT_TOKENS. usd is None when the model's price is not known."""
+    MAX_OUTPUT_TOKENS; capped says whether the service is held to that.
+    usd is None when the model's price is not known."""
     provider = settings.get("provider", "")
     info = PROVIDERS.get(provider) or PROVIDERS["compatible"]
     model = (settings.get("model") or "").strip() or info["model"]
@@ -294,8 +302,8 @@ def estimate_cost(settings, topic, slide_count, translate=False, translate_slide
 
     usual = {"in": sum(sent for _, sent, _ in calls),
              "out": sum(answer + THINKING_TOKENS for _, _, answer in calls)}
-    most = {"in": sum(2 * sent + MOST_OUTPUT_TOKENS for _, sent, _ in calls),
-            "out": 2 * MOST_OUTPUT_TOKENS * len(calls)}
+    most = {"in": sum(2 * sent + MAX_OUTPUT_TOKENS for _, sent, _ in calls),
+            "out": 2 * MAX_OUTPUT_TOKENS * len(calls)}
     price = PRICES.get(f"groq:{model}" if at_groq else model)
     usd = None
     if price and (provider != "compatible" or at_groq):
@@ -305,6 +313,7 @@ def estimate_cost(settings, topic, slide_count, translate=False, translate_slide
             "steps": [[step, "1 AI call, and a 2nd only if the first answer can't be used"]
                       for step, _, _ in calls],
             "tokens": {"usual": usual, "most": most}, "usd": usd,
+            "capped": provider != "compatible", "prices_checked": PRICES_CHECKED,
             "pricing_url": PRICE_PAGES.get("groq" if at_groq else provider, "")}
 
 

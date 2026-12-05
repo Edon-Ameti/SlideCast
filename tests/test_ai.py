@@ -128,6 +128,7 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(sent["body"]["model"], "gpt-6.2-astra")
         self.assertEqual(sent["body"]["instructions"], "be brief")
         self.assertEqual(sent["body"]["input"], "hello")
+        self.assertEqual(sent["body"]["max_output_tokens"], ai.MAX_OUTPUT_TOKENS)
 
     def test_compatible_keeps_the_chat_format(self):
         settings = {"provider": "compatible", "key": "gsk-test", "model": "openai/gpt-oss-120b",
@@ -144,6 +145,8 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(sent["path"], "/v1beta/models/gemini-test:generateContent")
         self.assertEqual(sent["headers"]["x-goog-api-key"], "sk-test")
         self.assertEqual(sent["body"]["systemInstruction"]["parts"][0]["text"], "be brief")
+        self.assertEqual(sent["body"]["generationConfig"],
+                         {"maxOutputTokens": ai.MAX_OUTPUT_TOKENS})
 
     def test_requests_name_slidecast(self):
         # Groq blocks Python's default "Python-urllib" User-Agent outright.
@@ -316,6 +319,12 @@ class CostEstimateTest(unittest.TestCase):
         self.assertLess(cost["usd"]["usual"], cost["usd"]["most"])
         self.assertIn("pricing", cost["pricing_url"])
 
+    def test_at_most_is_a_ceiling_only_where_answers_are_capped(self):
+        self.assertTrue(self.estimate()["capped"])
+        self.assertTrue(self.estimate("gemini")["capped"])
+        self.assertFalse(self.estimate("compatible", "openai/gpt-oss-120b",
+                                       "https://api.groq.com/openai/v1")["capped"])
+
     def test_unknown_model_gets_tokens_but_no_price(self):
         cost = self.estimate("compatible", "llama3.3", "http://localhost:11434/v1")
         self.assertIsNone(cost["usd"])
@@ -353,8 +362,9 @@ class CostEstimateTest(unittest.TestCase):
         threading.Thread(target=page.serve_forever, daemon=True).start()
         self.addCleanup(page.server_close)
         self.addCleanup(page.shutdown)
+        # slides arrives as null when the box is empty: the usual 6 are counted.
         body = {"ai": {"provider": "openai", "model": "gpt-6.2-sol"},
-                "topic": "local first", "slides": 4, "translate": True}
+                "topic": "local first", "slides": None, "translate": True}
         from unittest import mock
         with mock.patch.object(ai, "_request_json") as service:
             with urlrequest.urlopen(urlrequest.Request(
@@ -363,6 +373,7 @@ class CostEstimateTest(unittest.TestCase):
                 cost = json.loads(answer.read())
         self.assertEqual(cost["model"], "gpt-6.2-sol")
         self.assertEqual(len(cost["steps"]), 2)
+        self.assertEqual(cost["prices_checked"], ai.PRICES_CHECKED)
         service.assert_not_called()
 
 

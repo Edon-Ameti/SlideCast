@@ -511,7 +511,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/ai/estimate":
             # Arithmetic only: no AI call, so it needs no key and costs nothing.
-            count = max(2, min(15, int(payload.get("slides", 6))))
+            count = max(2, min(15, int(payload.get("slides") or 6)))
             return self.send(200, json.dumps(ai.estimate_cost(
                 payload.get("ai", {}), payload.get("topic") or "", count,
                 bool(payload.get("translate")), bool(payload.get("translate_slides")))))
