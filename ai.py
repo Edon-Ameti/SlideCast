@@ -32,6 +32,28 @@ CLAUDE_FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5
                           "claude-opus-5", "claude-sonnet-5-5"}
 
 
+# Dollars per million tokens, (input, output), from each provider's price page
+# on 2026-12-05. Output includes the tokens a model spends thinking. Groq's
+# are keyed "groq:" because the same model costs differently elsewhere. Gemini
+# Flash 3.6 / 3.8 take their 2027 price, so the estimate does not run low.
+PRICES = {
+    "claude-fable-5-2": (8.00, 40.00), "claude-opus-5-5": (4.00, 20.00),
+    "claude-opus-5": (5.00, 25.00), "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-sonnet-5": (2.00, 10.00), "claude-haiku-5-5": (0.10, 0.50),
+    "gpt-6.2-astra": (8.00, 40.00), "gpt-6.2-sol": (2.00, 10.00), "gpt-6-luna": (0.10, 0.50),
+    "gemini-4-carbon": (4.00, 20.00), "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-hydrogen": (1.50, 7.50), "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.6-flash": (1.50, 7.50), "gemini-3.5-flash-lite": (0.30, 2.50),
+    "groq:openai/gpt-oss-120b": (0.33, 0.71), "groq:openai/gpt-oss-20b": (0.17, 0.36),
+}
+PRICE_PAGES = {
+    "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "openai": "https://developers.openai.com/api/docs/pricing",
+    "gemini": "https://ai.google.dev/gemini-api/docs/pricing",
+    "groq": "https://groq.com/pricing",
+}
+
+
 class AIError(RuntimeError):
     """A message fit to show the user as it is."""
 
@@ -230,6 +252,60 @@ def ask_json(settings, system, prompt, check):
                          f"{prompt}\n\nYour previous answer was:\n{reply}\n\n"
                          f"It could not be used because {problem}. "
                          f"Reply again with only the corrected JSON.")
+
+
+# --------------------------------------------------------------------------
+# what Generate everything may cost, before it sends anything
+# --------------------------------------------------------------------------
+
+CHARS_PER_TOKEN = 4
+DECK_TOKENS_PER_SLIDE = 250         # a slide's JSON with its narration
+NARRATION_TOKENS_PER_SLIDE = 150    # the script a translation sends and gets back
+SLIDE_TEXT_TOKENS_PER_SLIDE = 60    # heading, supporting line and bullets
+THINKING_TOKENS = 2000              # what a model usually spends thinking first
+MOST_OUTPUT_TOKENS = 16000          # the longest answer counted for "at most"
+
+
+def estimate_cost(settings, topic, slide_count, translate=False, translate_slides=False):
+    """The usual and the highest cost of writing a deck, and translating it if
+    asked, from the length of what is sent. "At most" is every call failing
+    once, being sent back with its answer, and both answers running to
+    MOST_OUTPUT_TOKENS. usd is None when the model's price is not known."""
+    provider = settings.get("provider", "")
+    info = PROVIDERS.get(provider) or PROVIDERS["compatible"]
+    model = (settings.get("model") or "").strip() or info["model"]
+    base = (settings.get("base_url") or "").strip()
+    at_groq = provider == "compatible" and "api.groq.com" in base
+
+    def tokens(text):
+        return len(text) // CHARS_PER_TOKEN
+
+    # (what the step is, tokens sent, tokens answered)
+    calls = [("Writing the deck", tokens(DECK_SYSTEM + topic) + 30,
+              DECK_TOKENS_PER_SLIDE * slide_count)]
+    if translate:
+        calls.append(("Translating the narration", tokens(TRANSLATE_SYSTEM)
+                      + NARRATION_TOKENS_PER_SLIDE * slide_count,
+                      NARRATION_TOKENS_PER_SLIDE * slide_count))
+    if translate and translate_slides:
+        calls.append(("Translating the slides", tokens(TRANSLATE_SYSTEM)
+                      + SLIDE_TEXT_TOKENS_PER_SLIDE * slide_count,
+                      SLIDE_TEXT_TOKENS_PER_SLIDE * slide_count))
+
+    usual = {"in": sum(sent for _, sent, _ in calls),
+             "out": sum(answer + THINKING_TOKENS for _, _, answer in calls)}
+    most = {"in": sum(2 * sent + MOST_OUTPUT_TOKENS for _, sent, _ in calls),
+            "out": 2 * MOST_OUTPUT_TOKENS * len(calls)}
+    price = PRICES.get(f"groq:{model}" if at_groq else model)
+    usd = None
+    if price and (provider != "compatible" or at_groq):
+        usd = {case: (count["in"] * price[0] + count["out"] * price[1]) / 1e6
+               for case, count in (("usual", usual), ("most", most))}
+    return {"model": model,
+            "steps": [[step, "1 AI call, and a 2nd only if the first answer can't be used"]
+                      for step, _, _ in calls],
+            "tokens": {"usual": usual, "most": most}, "usd": usd,
+            "pricing_url": PRICE_PAGES.get("groq" if at_groq else provider, "")}
 
 
 # --------------------------------------------------------------------------

@@ -298,6 +298,74 @@ class ProviderTest(unittest.TestCase):
                         "s", "p", lambda x: None)
 
 
+class CostEstimateTest(unittest.TestCase):
+    """What Generate everything shows before it spends anything."""
+
+    def estimate(self, provider="anthropic", model="", base="", slides=6, **extra):
+        return ai.estimate_cost({"provider": provider, "model": model, "base_url": base},
+                                "Why local-first apps are coming back", slides, **extra)
+
+    def test_known_model_gets_a_dollar_range_that_matches_its_tokens(self):
+        cost = self.estimate()
+        self.assertEqual(cost["model"], "claude-opus-5-5")
+        price_in, price_out = ai.PRICES["claude-opus-5-5"]
+        for case in ("usual", "most"):
+            tokens = cost["tokens"][case]
+            self.assertAlmostEqual(cost["usd"][case], (tokens["in"] * price_in
+                                                       + tokens["out"] * price_out) / 1e6)
+        self.assertLess(cost["usd"]["usual"], cost["usd"]["most"])
+        self.assertIn("pricing", cost["pricing_url"])
+
+    def test_unknown_model_gets_tokens_but_no_price(self):
+        cost = self.estimate("compatible", "llama3.3", "http://localhost:11434/v1")
+        self.assertIsNone(cost["usd"])
+        self.assertGreater(cost["tokens"]["usual"]["out"], 0)
+
+    def test_more_slides_cost_more(self):
+        self.assertLess(self.estimate(slides=3)["usd"]["usual"],
+                        self.estimate(slides=12)["usd"]["usual"])
+
+    def test_translation_adds_its_calls(self):
+        plain = self.estimate()
+        voice = self.estimate(translate=True)
+        both = self.estimate(translate=True, translate_slides=True)
+        self.assertEqual([len(c["steps"]) for c in (plain, voice, both)], [1, 2, 3])
+        self.assertLess(plain["usd"]["most"], voice["usd"]["most"])
+        self.assertLess(voice["usd"]["most"], both["usd"]["most"])
+
+    def test_groq_prices_apply_only_at_groq(self):
+        groq = self.estimate("compatible", "openai/gpt-oss-120b",
+                             "https://api.groq.com/openai/v1")
+        self.assertIsNotNone(groq["usd"])
+        elsewhere = self.estimate("compatible", "openai/gpt-oss-120b",
+                                  "https://openrouter.ai/api/v1")
+        self.assertIsNone(elsewhere["usd"])
+
+    def test_every_default_model_has_a_price(self):
+        for provider, info in ai.PROVIDERS.items():
+            if info["model"]:
+                self.assertIn(info["model"], ai.PRICES, provider)
+
+    def test_the_page_gets_the_estimate_without_a_key_or_an_ai_call(self):
+        import serve
+        from urllib import request as urlrequest
+        page = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
+        threading.Thread(target=page.serve_forever, daemon=True).start()
+        self.addCleanup(page.server_close)
+        self.addCleanup(page.shutdown)
+        body = {"ai": {"provider": "openai", "model": "gpt-6.2-sol"},
+                "topic": "local first", "slides": 4, "translate": True}
+        from unittest import mock
+        with mock.patch.object(ai, "_request_json") as service:
+            with urlrequest.urlopen(urlrequest.Request(
+                    f"http://127.0.0.1:{page.server_port}/ai/estimate",
+                    data=json.dumps(body).encode()), timeout=10) as answer:
+                cost = json.loads(answer.read())
+        self.assertEqual(cost["model"], "gpt-6.2-sol")
+        self.assertEqual(len(cost["steps"]), 2)
+        service.assert_not_called()
+
+
 DECK = {"title": "Local first", "slides": [
     {"label": "Hook", "kind": "title", "heading": "Local-first is back",
      "subheading": "Three reasons", "narration": "Apps are moving home. Here is why."},

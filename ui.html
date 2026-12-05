@@ -90,6 +90,7 @@
          flex-direction:column}
   .modal h3{margin:0 0 4px;font-size:18px;font-weight:800}
   .modal .why{color:var(--muted);font-size:12.5px;margin:0 0 16px}
+  .modal .hint a{color:var(--orange2)}
   .modal textarea{flex:1;min-height:46vh;width:100%;background:#05060a;color:var(--text);
       border:1px solid var(--line);border-radius:6px;padding:13px;resize:vertical;
       font:12.5px/1.65 Consolas,"Cascadia Mono",monospace}
@@ -488,6 +489,20 @@
   </div>
 </div>
 
+<div class="overlay" id="costOverlay" hidden>
+  <div class="modal" style="max-width:620px">
+    <h3>Before the AI starts</h3>
+    <p class="why">Your own key pays for this, so here is roughly what it costs.</p>
+    <div class="check" id="costList"></div>
+    <div id="costTotal"></div>
+    <div class="foot">
+      <button class="mini" id="costCancel">Cancel</button>
+      <button class="btn primary" id="costGo" style="font-size:14px;padding:10px 20px">
+        Go ahead</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 
@@ -736,11 +751,52 @@ $("aiUse").onclick = async () => {
   return true;
 };
 
-/* One click from topic to video: write, load into Inputs, translate if a
-   language is chosen under Voice, then the usual checklist before the build. */
+/* Generate everything first shows what it may cost; nothing is sent to the
+   AI service until Go ahead. */
 $("aiAll").onclick = async () => {
   if (buildRunning) return aiNote("warn", "A video is being built right now. Wait for it to "
                                         + "finish, then try again.");
+  const want = translationWanted();
+  const cost = await fetch("/ai/estimate", {method: "POST", body: JSON.stringify(
+    {ai: {provider: $("aiProvider").value, model: $("aiModel").value,
+          base_url: $("aiBase").value.trim()},
+     topic: $("aiTopic").value, slides: num("aiSlides"),
+     translate: !!want, translate_slides: !!(want && want.slides)})})
+    .then(x => x.json()).catch(() => null);
+  if (!cost) return aiNote("bad", "SlideCast did not answer.");
+  showCost(cost);
+};
+$("costCancel").onclick = () => { $("costOverlay").hidden = true; };
+$("costGo").onclick = () => { $("costOverlay").hidden = true; generateEverything(); };
+
+function dollars(amount) {
+  return amount < 0.01 ? "under $0.01" : `about $${amount.toFixed(2)}`;
+}
+
+function showCost(cost) {
+  const t = cost.tokens, count = x => x.toLocaleString("en-US");
+  $("costList").innerHTML = [["Model", escapeAttr(cost.model)], ...cost.steps].map(([k, v]) =>
+    `<div><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
+  const page = cost.pricing_url
+    ? `Its <a href="${cost.pricing_url}" target="_blank" rel="noopener">price page</a> is the
+       final word.` : "Check your service's own price page.";
+  $("costTotal").innerHTML = cost.usd
+    ? `<div class="status">Usual cost: <b>${dollars(cost.usd.usual)}</b>. The most it could
+         cost: <b>${dollars(cost.usd.most)}</b>, if every call needs its second try and writes
+         the longest answer.</div>
+       <p class="hint">Prices as of December 2026. ${page} On a free plan, such as Groq's or
+         Gemini's free tier, it costs nothing within the day's allowance.</p>`
+    : `<div class="status warn">SlideCast doesn't know this model's price. It will use about
+         <b>${count(t.usual.in + t.usual.out)}</b> tokens, and at most about
+         <b>${count(t.most.in + t.most.out)}</b>.</div>
+       <p class="hint">${page} A model on your own computer, such as Ollama, costs
+         nothing.</p>`;
+  $("costOverlay").hidden = false;
+}
+
+/* One click from topic to video: write, load into Inputs, translate if a
+   language is chosen under Voice, then the usual checklist before the build. */
+async function generateEverything() {
   $("aiAll").disabled = true;
   try {
     if (!await $("aiWrite").onclick() || !await $("aiUse").onclick()) return;
@@ -755,7 +811,7 @@ $("aiAll").onclick = async () => {
   } finally {
     $("aiAll").disabled = false;
   }
-};
+}
 
 /* ---- translation: the voice, and optionally subtitles and slides ---- */
 let translation = null;   // {lang, slides, source, sourceDeck, script, deck}
