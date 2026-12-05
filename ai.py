@@ -36,6 +36,29 @@ class AIError(RuntimeError):
     """A message fit to show the user as it is."""
 
 
+def _explain(status, raw, detail, label):
+    """What to do about a service's error, followed by the service's own words.
+    raw is the whole answer in lower case: the reason is sometimes only in its
+    error code (OpenAI's "credit_balance_exhausted", Anthropic's "billing_error")."""
+    said = f" ({label} said: {detail[:300]})"
+    if status == 401 or "api key not valid" in raw or "incorrect api key" in raw:
+        return (f"{label} did not accept the API key. Check that you pasted all of it, "
+                f"and that it is a key for this service." + said)
+    if status == 402 or any(word in raw for word in ("credit", "billing", "insufficient_quota")):
+        return (f"Your {label} account has no credit left. Add some, or check your plan, "
+                f"on the service's website." + said)
+    if status == 429:
+        return (f"{label} is limiting how fast you can send requests. Wait a minute and try "
+                f"again; on a free plan, the day's allowance may also be used up." + said)
+    if status == 404:
+        return (f"{label} does not know that model. Click Test the key and pick one from "
+                f"the model list." + said)
+    if status == 413:
+        return (f"That is more text than {label} takes at once. Try fewer slides or a "
+                f"shorter script." + said)
+    return f"{label} answered with an error (HTTP {status}): {detail[:400]}"
+
+
 def _post(url, headers, body, label, timeout):
     # Groq's firewall turns away Python's default User-Agent (HTTP 403, "error
     # code: 1010") before it even reads the key, so name the program instead.
@@ -46,14 +69,14 @@ def _post(url, headers, body, label, timeout):
         with urlrequest.urlopen(req, timeout=timeout) as response:
             return json.loads(response.read())
     except urlerror.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")
+        raw = detail = exc.read().decode("utf-8", "replace")
         try:
             parsed = json.loads(detail)
             err = parsed.get("error", parsed)
             detail = err.get("message", detail) if isinstance(err, dict) else str(err)
         except ValueError:
             pass
-        raise AIError(f"{label} answered with an error (HTTP {exc.code}): {detail[:400]}")
+        raise AIError(_explain(exc.code, raw.lower(), detail, label))
     except urlerror.URLError as exc:
         raise AIError(f"Could not reach {label} at {url}: {exc.reason}")
     except TimeoutError:

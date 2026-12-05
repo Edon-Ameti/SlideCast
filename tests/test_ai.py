@@ -14,6 +14,7 @@ class FakeService(BaseHTTPRequestHandler):
     seen = []
     replies = []          # texts to answer with, in order
     status = 200
+    error = {"error": {"message": "invalid x-api-key"}}
 
     def log_message(self, *args):
         pass
@@ -24,7 +25,7 @@ class FakeService(BaseHTTPRequestHandler):
         FakeService.seen.append({"path": self.path, "body": body,
                                  "headers": {k.lower(): v for k, v in self.headers.items()}})
         if FakeService.status != 200:
-            out = {"error": {"message": "invalid x-api-key"}}
+            out = FakeService.error
             self.send_response(FakeService.status)
         else:
             text = FakeService.replies.pop(0) if FakeService.replies else "OK"
@@ -61,6 +62,7 @@ class ProviderTest(unittest.TestCase):
 
     def setUp(self):
         FakeService.seen, FakeService.replies, FakeService.status = [], [], 200
+        FakeService.error = {"error": {"message": "invalid x-api-key"}}
 
     def ask(self, provider, **extra):
         settings = {"provider": provider, "key": "sk-test", "base_url": self.base, **extra}
@@ -142,6 +144,48 @@ class ProviderTest(unittest.TestCase):
             self.ask("anthropic")
         self.assertIn("invalid x-api-key", str(caught.exception))
         self.assertNotIn("sk-test", str(caught.exception))
+
+    def error_for(self, status, error, provider="anthropic"):
+        FakeService.status, FakeService.error = status, error
+        with self.assertRaises(ai.AIError) as caught:
+            self.ask(provider, model="some-model")
+        return str(caught.exception)
+
+    def test_wrong_key_is_explained(self):
+        self.assertIn("did not accept the API key", self.error_for(
+            401, {"type": "error", "error": {"type": "authentication_error",
+                                             "message": "invalid x-api-key"}}))
+        # Gemini answers a wrong key with a 400.
+        self.assertIn("did not accept the API key", self.error_for(
+            400, {"error": {"code": 400, "message": "API key not valid. Please pass a valid "
+                            "API key.", "status": "INVALID_ARGUMENT"}}, "gemini"))
+
+    def test_no_credit_is_explained(self):
+        self.assertIn("no credit left", self.error_for(
+            402, {"type": "error", "error": {"type": "billing_error",
+                                             "message": "Payment required"}}))
+        # OpenAI says it with a 429, and only the code tells it from a rate limit.
+        self.assertIn("no credit left", self.error_for(
+            429, {"error": {"message": "You exceeded your current quota.",
+                            "code": "credit_balance_exhausted"}}, "openai"))
+
+    def test_rate_limit_is_explained(self):
+        message = self.error_for(429, {"error": {"message": "Rate limit reached for model "
+                                                 "openai/gpt-oss-120b"}}, "compatible")
+        self.assertIn("Wait a minute", message)
+        self.assertIn("Rate limit reached", message)
+
+    def test_unknown_model_is_explained(self):
+        self.assertIn("does not know that model", self.error_for(
+            404, {"type": "error", "error": {"type": "not_found_error",
+                                             "message": "model: some-model"}}))
+
+    def test_too_much_text_is_explained(self):
+        self.assertIn("more text than", self.error_for(
+            413, {"error": {"message": "Request too large"}}, "compatible"))
+
+    def test_other_errors_keep_the_status(self):
+        self.assertIn("HTTP 500", self.error_for(500, {"error": {"message": "boom"}}))
 
     def test_bad_answer_is_retried_once(self):
         FakeService.replies = ["not json at all", json.dumps({"ok": 1})]
