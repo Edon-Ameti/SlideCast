@@ -163,6 +163,7 @@
        of the four.</p>
     <div class="row" style="margin-top:6px">
       <button class="btn primary" id="aiWrite">Write the deck</button>
+      <button class="btn secondary" id="aiAll" hidden>Generate everything with AI</button>
     </div>
     <div id="aiStatus"></div>
     <div id="aiReview" hidden>
@@ -631,7 +632,18 @@ function aiProviderChanged(keepModel) {
   setAiModels([], (keepModel && $("aiModel").value) || p.model || "");
   $("aiBaseWrap").hidden = $("aiProvider").value !== "compatible";
 }
-$("aiProvider").onchange = () => { aiProviderChanged(false); saveSession(); };
+$("aiProvider").onchange = () => { aiProviderChanged(false); keyTested(false); saveSession(); };
+
+/* Generate everything shows only once Test the key has worked and a model is
+   picked. A new key or address has not been tested yet. */
+let aiKeyWorks = false;
+function keyTested(works) {
+  aiKeyWorks = works;
+  $("aiAll").hidden = !(aiKeyWorks && $("aiModel").value);
+}
+$("aiKey").addEventListener("input", () => keyTested(false));
+$("aiBase").addEventListener("input", () => keyTested(false));
+$("aiModel").addEventListener("change", () => keyTested(aiKeyWorks));
 
 /* The model is picked from a list. Test the key fills it with the models the
    key can use; until then it holds the chosen model or the service's default. */
@@ -655,6 +667,7 @@ $("aiTest").onclick = async () => {
     .then(x => x.json()).catch(() => ({ok: false, error: "SlideCast did not answer."}));
   $("aiTest").disabled = false;
   setAiModels(r.models || [], $("aiModel").value);
+  keyTested(!!r.ok);
   if (r.pick) return aiNote("", `The key works. Now pick a model from the Model list.`);
   aiNote(r.ok ? "ok" : "bad", r.ok
     ? `The key works. The model answered: <b>${escapeAttr(r.reply)}</b>`
@@ -674,6 +687,7 @@ $("aiWrite").onclick = async () => {
   aiNote("ok", `Written: <b>${aiDeck.slides.length}</b> slides. Check them below.`);
   renderAiReview();
   saveSession();
+  return true;
 };
 
 /* Every field edits aiDeck directly, so Use this sends exactly what is shown. */
@@ -719,6 +733,25 @@ $("aiUse").onclick = async () => {
     ? `Loaded into Inputs, but check this: ${escapeAttr(r.problem)}.`
     : "Loaded into Inputs below. Pick a voice and build, or keep editing and press Use this again.");
   await inspect();
+  return true;
+};
+
+/* One click from topic to video: write, load into Inputs, translate if a
+   language is chosen under Voice, then the usual checklist before the build. */
+$("aiAll").onclick = async () => {
+  $("aiAll").disabled = true;
+  try {
+    if (!await $("aiWrite").onclick() || !await $("aiUse").onclick()) return;
+    if (translationWanted()) {
+      await $("translateGo").onclick();
+      if (!translationReady()) return;       // its note under Voice says why
+    }
+    if ($("go").disabled) return aiNote("warn", "The deck is in Inputs, but something below "
+                                            + "still needs you before it can build.");
+    $("go").onclick();
+  } finally {
+    $("aiAll").disabled = false;
+  }
 };
 
 /* ---- translation: the voice, and optionally subtitles and slides ---- */
