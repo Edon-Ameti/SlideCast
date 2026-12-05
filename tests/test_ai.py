@@ -32,6 +32,10 @@ class FakeService(BaseHTTPRequestHandler):
                 out = {"stop_reason": "end_turn",
                        "content": [{"type": "thinking", "thinking": ""},
                                    {"type": "text", "text": text}]}
+            elif self.path.endswith("/responses"):
+                out = {"status": "completed", "output": [
+                    {"type": "reasoning", "summary": []},
+                    {"type": "message", "content": [{"type": "output_text", "text": text}]}]}
             elif ":generateContent" in self.path:
                 out = {"candidates": [{"content": {"parts": [{"text": text}]}}]}
             else:
@@ -92,8 +96,19 @@ class ProviderTest(unittest.TestCase):
     def test_openai(self):
         self.assertEqual(self.ask("openai"), "OK")
         sent = FakeService.seen[0]
-        self.assertEqual(sent["path"], "/chat/completions")
+        self.assertEqual(sent["path"], "/responses")
         self.assertEqual(sent["headers"]["authorization"], "Bearer sk-test")
+        self.assertEqual(sent["body"]["model"], "gpt-6.2-astra")
+        self.assertEqual(sent["body"]["instructions"], "be brief")
+        self.assertEqual(sent["body"]["input"], "hello")
+
+    def test_compatible_keeps_the_chat_format(self):
+        settings = {"provider": "compatible", "key": "gsk-test", "model": "openai/gpt-oss-120b",
+                    "base_url": self.base + "/openai/v1"}
+        self.assertEqual(ai.complete(settings, "be brief", "hello"), "OK")
+        sent = FakeService.seen[0]
+        self.assertEqual(sent["path"], "/openai/v1/chat/completions")
+        self.assertEqual(sent["headers"]["authorization"], "Bearer gsk-test")
         self.assertEqual(sent["body"]["messages"][0], {"role": "system", "content": "be brief"})
 
     def test_gemini(self):
@@ -134,7 +149,7 @@ class ProviderTest(unittest.TestCase):
                            "s", "p", lambda x: None)
         self.assertEqual(data, {"ok": 1})
         self.assertEqual(len(FakeService.seen), 2)
-        self.assertIn("could not be used", FakeService.seen[1]["body"]["messages"][1]["content"])
+        self.assertIn("could not be used", FakeService.seen[1]["body"]["input"])
 
     def test_two_bad_answers_give_up(self):
         FakeService.replies = ["nope", "still nope"]

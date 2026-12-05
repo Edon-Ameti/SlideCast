@@ -106,7 +106,19 @@ def complete(settings, system, prompt, timeout=300):
         return "".join(p.get("text", "") for p in
                        (candidates[0].get("content") or {}).get("parts", []))
 
-    # OpenAI, and everything that copies its chat format.
+    # OpenAI's own models are served through its Responses API.
+    if provider == "openai":
+        body = {"model": model, "instructions": system, "input": prompt}
+        data = _post(f"{base}/responses", {"Authorization": f"Bearer {key}"}, body, label,
+                     timeout)
+        parts = [part for item in data.get("output") or [] if item.get("type") == "message"
+                 for part in item.get("content") or []]
+        if any(part.get("type") == "refusal" for part in parts):
+            raise AIError(f"{label} declined to write this. Try rewording the topic.")
+        return "".join(part.get("text", "") for part in parts
+                       if part.get("type") == "output_text")
+
+    # Everything that copies OpenAI's chat format.
     body = {"model": model, "messages": [{"role": "system", "content": system},
                                          {"role": "user", "content": prompt}]}
     headers = {"Authorization": f"Bearer {key}"} if key else {}
