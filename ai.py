@@ -37,8 +37,11 @@ class AIError(RuntimeError):
 
 
 def _post(url, headers, body, label, timeout):
+    # Groq's firewall turns away Python's default User-Agent (HTTP 403, "error
+    # code: 1010") before it even reads the key, so name the program instead.
     req = urlrequest.Request(url, data=json.dumps(body).encode("utf-8"),
-                             headers={"Content-Type": "application/json", **headers})
+                             headers={"Content-Type": "application/json",
+                                      "User-Agent": "SlideCast", **headers})
     try:
         with urlrequest.urlopen(req, timeout=timeout) as response:
             return json.loads(response.read())

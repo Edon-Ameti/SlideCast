@@ -94,6 +94,11 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(sent["headers"]["x-goog-api-key"], "sk-test")
         self.assertEqual(sent["body"]["systemInstruction"]["parts"][0]["text"], "be brief")
 
+    def test_requests_name_slidecast(self):
+        # Groq blocks Python's default "Python-urllib" User-Agent outright.
+        self.ask("compatible", model="llama3")
+        self.assertEqual(FakeService.seen[0]["headers"]["user-agent"], "SlideCast")
+
     def test_compatible_without_a_key(self):
         settings = {"provider": "compatible", "key": "", "model": "llama3",
                     "base_url": self.base + "/v1"}
