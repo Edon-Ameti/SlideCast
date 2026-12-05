@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import json
+import re
 import threading
 import time
 import subprocess
@@ -344,11 +345,35 @@ class Handler(BaseHTTPRequestHandler):
     def send_file(self, path, ctype):
         if not Path(path).exists():
             return self.send(404, json.dumps({"error": "not built yet"}))
-        data = Path(path).read_bytes()
-        self.send_response(200)
+        # A player skips ahead by asking for part of the file ("Range:
+        # bytes=start-end"); answered with the whole file, it can only play from
+        # the beginning. Only that part is read, not the whole video each time.
+        size = Path(path).stat().st_size
+        start, end = 0, size - 1
+        wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+        if wanted and any(wanted.groups()):
+            first, last = wanted.groups()
+            if first:
+                start = int(first)
+                end = min(int(last), size - 1) if last else size - 1
+            else:                                   # "bytes=-500": the last 500
+                start = max(size - int(last), 0)
+            if start >= size or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(200)
+        with open(path, "rb") as file:
+            file.seek(start)
+            data = file.read(end - start + 1)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Accept-Ranges", "none")
+        self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
         self.wfile.write(data)
 
