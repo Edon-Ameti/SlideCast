@@ -343,39 +343,46 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_file(self, path, ctype):
-        if not Path(path).exists():
-            return self.send(404, json.dumps({"error": "not built yet"}))
         # A player skips ahead by asking for part of the file ("Range:
         # bytes=start-end"); answered with the whole file, it can only play from
         # the beginning. Only that part is read, not the whole video each time.
-        size = Path(path).stat().st_size
-        start, end = 0, size - 1
-        wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
-        if wanted and any(wanted.groups()):
-            first, last = wanted.groups()
-            if first:
-                start = int(first)
-                end = min(int(last), size - 1) if last else size - 1
-            else:                                   # "bytes=-500": the last 500
-                start = max(size - int(last), 0)
-            if start >= size or start > end:
-                self.send_response(416)
-                self.send_header("Content-Range", f"bytes */{size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
+        try:
+            size = Path(path).stat().st_size
+            start, end = 0, size - 1
+            wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+            partial = bool(wanted and any(wanted.groups()))
+            if partial:
+                first, last = wanted.groups()
+                if first:
+                    start = int(first)
+                    end = min(int(last), size - 1) if last else size - 1
+                else:                               # "bytes=-500": the last 500
+                    start = max(size - int(last), 0)
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            with open(path, "rb") as file:
+                file.seek(start)
+                data = file.read(end - start + 1)
+        except FileNotFoundError:            # also when a build deletes it mid-request
+            return self.send(404, json.dumps({"error": "not built yet"}))
+        if partial:
+            # From what was read: a build may be rewriting the file right now.
             self.send_response(206)
-            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Range", f"bytes {start}-{start + len(data) - 1}/{size}")
         else:
             self.send_response(200)
-        with open(path, "rb") as file:
-            file.seek(start)
-            data = file.read(end - start + 1)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            pass    # the player dropped this part to jump somewhere else
 
     def do_GET(self):
         route = self.path.split("?")[0]

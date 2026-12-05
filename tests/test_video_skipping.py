@@ -65,6 +65,13 @@ class SkippingTest(unittest.TestCase):
         self.assertEqual(body, DATA[1000:])
         self.assertEqual(headers["Content-Range"], "bytes 1000-1023/1024")
 
+    def test_a_missing_file_is_not_found(self):
+        (serve.WORK / "preview.mp3").unlink()
+        with self.assertRaises(urlerror.HTTPError) as caught:
+            self.get("bytes=0-")
+        self.assertEqual(caught.exception.code, 404)
+        caught.exception.close()
+
     def test_a_start_past_the_file_is_refused(self):
         with self.assertRaises(urlerror.HTTPError) as caught:
             self.get("bytes=2000-")
