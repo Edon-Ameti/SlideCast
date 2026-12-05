@@ -739,12 +739,15 @@ $("aiUse").onclick = async () => {
 /* One click from topic to video: write, load into Inputs, translate if a
    language is chosen under Voice, then the usual checklist before the build. */
 $("aiAll").onclick = async () => {
+  if (buildRunning) return aiNote("warn", "A video is being built right now. Wait for it to "
+                                        + "finish, then try again.");
   $("aiAll").disabled = true;
   try {
     if (!await $("aiWrite").onclick() || !await $("aiUse").onclick()) return;
     if (translationWanted()) {
       await $("translateGo").onclick();
-      if (!translationReady()) return;       // its note under Voice says why
+      if (!translationReady()) return aiNote("bad", "The deck is in Inputs, but the "
+                                         + "translation did not work. See 3 &middot; Voice below.");
     }
     if ($("go").disabled) return aiNote("warn", "The deck is in Inputs, but something below "
                                             + "still needs you before it can build.");
