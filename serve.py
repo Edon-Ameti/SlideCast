@@ -66,7 +66,7 @@ def voice_key(payload):
     spoken = payload.get("voice_script") or payload.get("script", "")
     parts = [spoken] + [token(o.get(k)) for k in
              ("voice", "speed", "lead_in", "tail", "gap_sentence", "gap_slide",
-              "chunk")] + [d.load_pronunciations()]
+              "chunk")] + [d.every_pronunciation(d.MY_PRONUNCIATIONS)]
     return hashlib.sha1(json.dumps(parts).encode("utf-8")).hexdigest()
 
 
@@ -189,7 +189,7 @@ def job(payload):
             voice=o.get("voice", "af_sky"),
             speed=float(o.get("speed", 1.0)),
             kokoro=o.get("kokoro") or kokoro.convert_url(),
-            pronunciations=str(d.PRONUNCIATIONS),
+            pronunciations=str(d.MY_PRONUNCIATIONS),
             lead_in=float(o.get("lead_in", 0.6)),
             tail=float(o.get("tail", 1.2)),
             gap_sentence=float(o.get("gap_sentence", 0.28)),
@@ -262,7 +262,7 @@ def voice_job(payload):
             script=str(WORK / "voiceover.txt"),
             voice=o.get("voice", "af_sky"), speed=float(o.get("speed", 1.0)),
             kokoro=o.get("kokoro") or kokoro.convert_url(),
-            pronunciations=str(d.PRONUNCIATIONS),
+            pronunciations=str(d.MY_PRONUNCIATIONS),
             lead_in=float(o.get("lead_in", 0.6)), tail=float(o.get("tail", 1.2)),
             gap_sentence=float(o.get("gap_sentence", 0.28)),
             gap_slide=float(o.get("gap_slide", 1.1)),
@@ -482,7 +482,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/subs":
             return self.send_file(WORK / "build" / "subs.srt", "text/plain; charset=utf-8")
         if route == "/pronunciations":
-            return self.send(200, json.dumps(d.load_pronunciations(), ensure_ascii=False))
+            # Only the user's own words: the built-in ones apply without being shown.
+            return self.send(200, json.dumps(d.load_pronunciations(d.MY_PRONUNCIATIONS),
+                                             ensure_ascii=False))
         if route == "/chapters":
             return self.send_file(WORK / "video-chapters.txt", "text/plain; charset=utf-8")
         if route == "/thumbnail":
@@ -513,7 +515,7 @@ class Handler(BaseHTTPRequestHandler):
                 # mistake: it builds fine but Kokoro mispronounces dbt, AI, query.
                 # Words the pronunciation list covers count as marked up.
                 "has_markup": bool(d.MARKUP.search(
-                    d.apply_pronunciations(script, d.load_pronunciations()))),
+                    d.apply_pronunciations(script, d.every_pronunciation(d.MY_PRONUNCIATIONS)))),
                 "script_slides": len(parsed),
                 "sentences": [len(d.split_sentences(s["paragraph"])) for s in parsed],
                 "labels": [s["label"] for s in parsed],
@@ -611,7 +613,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/pronunciations":
             entries = {w.strip(): s.strip() for w, s in payload.get("entries", {}).items()
                        if w.strip() and s.strip()}
-            d.PRONUNCIATIONS.write_text(
+            d.MY_PRONUNCIATIONS.write_text(
                 json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return self.send(200, json.dumps({"ok": True, "count": len(entries)}))
 

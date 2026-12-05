@@ -340,10 +340,15 @@ written, which is what the subtitles show; words that already carry markup are
 left alone; a longer entry wins, so `VS Code` beats `VS`. **Hear it** speaks
 one word with its sound so you can check it by ear.
 
-The list lives in `pronunciations.json`, seeded with the words the comparison
-videos marked by hand, and applies to English voices only. With it a plain
-script works, so the no-markup warning now only appears when the script has
-no markup *and* no listed word.
+There are two lists, and both apply to English voices only. The built-in one
+is `pronunciations.json`, seeded with the words the comparison videos marked by
+hand (dbt, AI, Postgres, GitHub and others); it is not shown on the page. The
+page shows and edits only your own words, saved to `my-pronunciations.json`,
+which git ignores. Your words go on top of the built-in ones and win where both
+have the same word. With them a plain script works, so the no-markup warning
+only appears when the script has no markup *and* no listed word. On the command
+line, `--pronunciations file.json` replaces your own list, still on top of the
+built-in one.
 
 ## Formats: video, Short, square or portrait
 

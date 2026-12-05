@@ -274,9 +274,9 @@
        publishes <b>7860</b>. Type your own URL to override it &mdash; the status line below then
        reports on that URL rather than on the container.</p>
     <label style="margin-top:16px">Pronunciations</label>
-    <p class="hint" style="margin:0 0 10px">Words Kokoro gets wrong, with the sound to use instead.
-       Every match in the script gets its markup added automatically, so you can write the script
-       as plain text. Matching ignores upper and lower case. English voices only.</p>
+    <p class="hint" style="margin:0 0 10px">Your own words Kokoro gets wrong, with the sound to use
+       instead. Every match in the script gets its markup added automatically, so you can write the
+       script as plain text. Matching ignores upper and lower case. English voices only.</p>
     <div id="pronList"></div>
     <div class="row" style="margin-top:8px">
       <button class="mini" id="pronAdd">Add a word</button>
@@ -1081,11 +1081,17 @@ function renderAssets() {
   });
 }
 
-/* ---- pronunciations: saved to pronunciations.json as you edit ---- */
+/* ---- pronunciations: the user's own words, saved to my-pronunciations.json as
+   you edit. The built-in list applies too but is not shown here. ---- */
 let pronunciations = [];   // [[word, sound], ...] in display order
 let pronTimer = null;
 
 function renderPronunciations() {
+  if (!pronunciations.length) {
+    $("pronList").innerHTML = `<p class="hint" style="margin:0 0 10px">No words of your own
+      yet. Common tech words like AI, GitHub and Postgres are already handled.</p>`;
+    return;
+  }
   $("pronList").innerHTML = pronunciations.map(([word, sound], i) => `
     <div class="asset" style="grid-template-columns:1fr 1.3fr 80px 80px">
       <input type="text" class="pw" data-i="${i}" value="${escapeAttr(word)}" placeholder="word">

@@ -5,6 +5,10 @@ workspace/
 # Where this machine's CapCut drafts folder was saved.
 config.json
 
+# The user's own pronunciations, added under Voice. The built-in ones are
+# pronunciations.json, which stays in the repository.
+my-pronunciations.json
+
 __pycache__/
 *.pyc
 

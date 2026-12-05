@@ -92,6 +92,9 @@ def strip_markup(text):
 
 
 PRONUNCIATIONS = Path(__file__).parent / "pronunciations.json"
+# The user's own words, kept out of the repository. They go on top of the
+# built-in list above and win where both have the same word.
+MY_PRONUNCIATIONS = Path(__file__).parent / "my-pronunciations.json"
 
 
 def load_pronunciations(path=PRONUNCIATIONS):
@@ -99,6 +102,11 @@ def load_pronunciations(path=PRONUNCIATIONS):
     if not path or not Path(path).exists():
         return {}
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def every_pronunciation(mine):
+    """The built-in words plus the ones in `mine`, which win on the same word."""
+    return {**load_pronunciations(PRONUNCIATIONS), **load_pronunciations(mine)}
 
 
 def is_english_voice(voice):
@@ -371,7 +379,7 @@ def build_audio(slides, opts, log, cache_dir=None):
     per_slide = getattr(opts, "chunk", "slide") == "slide"
     cache_dir = Path(cache_dir) if cache_dir else None
     used_keys = set()
-    dictionary = (load_pronunciations(getattr(opts, "pronunciations", None))
+    dictionary = (every_pronunciation(getattr(opts, "pronunciations", None))
                   if is_english_voice(opts.voice) else {})
     track = bytearray()
     cues, slide_ends = [], []
@@ -1044,9 +1052,9 @@ def build_parser():
                    help="a translation of the script for the voice to speak, one sentence "
                         "for each sentence; the subtitles stay in the main script's language")
     p.add_argument("--kokoro", default=KOKORO_URL)
-    p.add_argument("--pronunciations", default=str(PRONUNCIATIONS),
-                   help="JSON of {word: sound}; matching words get Kokoro markup "
-                        "automatically (English voices only)")
+    p.add_argument("--pronunciations", default=str(MY_PRONUNCIATIONS),
+                   help="JSON of {word: sound}, added on top of the built-in list; "
+                        "matching words get Kokoro markup automatically (English voices only)")
     p.add_argument("--lead-in", type=float, default=0.6, dest="lead_in")
     p.add_argument("--tail", type=float, default=1.2)
     p.add_argument("--gap-sentence", type=float, default=0.28, dest="gap_sentence")

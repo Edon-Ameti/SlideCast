@@ -68,5 +68,65 @@ class BuildAudioTest(unittest.TestCase):
         self.assertEqual(self.kokoro.calls, ["We use dbt."])
 
 
+class TwoListsTest(unittest.TestCase):
+    """Built-in words apply without being shown; the page edits only the user's."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp())
+        self.built_in, self.mine = folder / "built-in.json", folder / "mine.json"
+        self.built_in.write_text(json.dumps({"dbt": "/built-in/", "AI": "/ai/"}),
+                                 encoding="utf-8")
+        for name, path in (("PRONUNCIATIONS", self.built_in),
+                           ("MY_PRONUNCIATIONS", self.mine)):
+            patcher = mock.patch.object(d, name, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_built_in_words_apply_without_a_list_of_your_own(self):
+        self.assertEqual(d.every_pronunciation(self.mine), {"dbt": "/built-in/", "AI": "/ai/"})
+
+    def test_your_word_is_added_and_wins_on_the_same_word(self):
+        self.mine.write_text(json.dumps({"dbt": "/mine/", "Kubernetes": "/k/"}),
+                             encoding="utf-8")
+        words = d.every_pronunciation(self.mine)
+        self.assertEqual(words["dbt"], "/mine/")
+        self.assertEqual(words["Kubernetes"], "/k/")
+        self.assertEqual(words["AI"], "/ai/")
+
+    def test_your_word_wins_whatever_its_case(self):
+        self.mine.write_text(json.dumps({"ai": "/mine/"}), encoding="utf-8")
+        self.assertEqual(d.apply_pronunciations("AI", d.every_pronunciation(self.mine)),
+                         "[AI](/mine/)")
+
+    def test_a_build_uses_both(self):
+        self.mine.write_text(json.dumps({"Kubernetes": "/k/"}), encoding="utf-8")
+        kokoro = FakeKokoro()
+        with mock.patch.object(d, "synthesize", kokoro):
+            d.build_audio([{"n": 1, "label": "", "paragraph": "dbt on Kubernetes."}],
+                          options(pronunciations=str(self.mine)), lambda m: None)
+        self.assertEqual(kokoro.calls, ["[dbt](/built-in/) on [Kubernetes](/k/)."])
+
+    def test_the_page_sees_and_saves_only_your_words(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        from urllib import request as urlrequest
+
+        import serve
+        page = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
+        threading.Thread(target=page.serve_forever, daemon=True).start()
+        self.addCleanup(page.server_close)
+        self.addCleanup(page.shutdown)
+        url = f"http://127.0.0.1:{page.server_port}/pronunciations"
+        with urlrequest.urlopen(url, timeout=10) as answer:
+            self.assertEqual(json.loads(answer.read()), {})       # built-ins not shown
+        saving = urlrequest.Request(url, method="POST", data=json.dumps(
+            {"entries": {"Kubernetes": "/k/"}}).encode("utf-8"))
+        with urlrequest.urlopen(saving, timeout=10) as answer:
+            answer.read()
+        self.assertEqual(json.loads(self.mine.read_text(encoding="utf-8")), {"Kubernetes": "/k/"})
+        self.assertEqual(json.loads(self.built_in.read_text(encoding="utf-8")),
+                         {"dbt": "/built-in/", "AI": "/ai/"})     # untouched
+
+
 if __name__ == "__main__":
     unittest.main()
