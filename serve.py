@@ -456,12 +456,21 @@ class Handler(BaseHTTPRequestHandler):
         # The AI routes get the user's API key in the body of each request. It is
         # used for that call only: never logged, never written to disk.
         if route == "/ai/test":
+            settings = payload.get("ai", {})
+            # The model list first: it needs only the key, so it still helps
+            # when the model typed in is what is wrong.
             try:
-                reply = ai.complete(payload.get("ai", {}), "Reply with the single word OK.",
+                models = ai.list_models(settings)
+            except ai.AIError:
+                models = []
+            try:
+                reply = ai.complete(settings, "Reply with the single word OK.",
                                     "Are you there?", timeout=60)
-                return self.send(200, json.dumps({"ok": True, "reply": reply.strip()[:80]}))
+                return self.send(200, json.dumps({"ok": True, "reply": reply.strip()[:80],
+                                                  "models": models}))
             except ai.AIError as exc:
-                return self.send(200, json.dumps({"ok": False, "error": str(exc)}))
+                return self.send(200, json.dumps({"ok": False, "error": str(exc),
+                                                  "models": models}))
 
         if route == "/ai/deck":
             try:

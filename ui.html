@@ -141,7 +141,8 @@
        never saved, and reloading the page forgets it.</p>
     <div class="grid g3">
       <div><label>AI service</label><select id="aiProvider"></select></div>
-      <div><label>Model</label><input type="text" id="aiModel"></div>
+      <div><label>Model</label><input type="text" id="aiModel">
+        <select id="aiModelPick" hidden style="margin-top:6px"></select></div>
       <div id="aiBaseWrap" hidden><label>Address</label>
         <input type="text" id="aiBase" placeholder="e.g. http://localhost:11434/v1"></div>
     </div>
@@ -632,7 +633,20 @@ function aiProviderChanged(keepModel) {
   $("aiModel").placeholder = p.model ? "" : "e.g. llama3.3 or openai/gpt-oss-120b";
   $("aiBaseWrap").hidden = $("aiProvider").value !== "compatible";
 }
-$("aiProvider").onchange = () => { aiProviderChanged(false); saveSession(); };
+$("aiProvider").onchange = () => { aiProviderChanged(false); showAiModels([]); saveSession(); };
+
+/* Test the key also asks the service which models the key can use. */
+function showAiModels(models) {
+  $("aiModelPick").hidden = !models.length;
+  $("aiModelPick").innerHTML = `<option value="">Pick one of ${models.length} models&hellip;</option>` +
+    models.map(m => `<option value="${escapeAttr(m)}"${m === $("aiModel").value ? " selected" : ""}
+      >${escapeAttr(m)}</option>`).join("");
+}
+$("aiModelPick").onchange = () => {
+  if (!$("aiModelPick").value) return;
+  $("aiModel").value = $("aiModelPick").value;
+  saveSession();
+};
 
 function aiNote(cls, html) {
   $("aiStatus").innerHTML = `<div class="status ${cls}">${html}</div>`;
@@ -644,9 +658,11 @@ $("aiTest").onclick = async () => {
   const r = await fetch("/ai/test", {method: "POST", body: JSON.stringify({ai: aiSettings()})})
     .then(x => x.json()).catch(() => ({ok: false, error: "SlideCast did not answer."}));
   $("aiTest").disabled = false;
+  showAiModels(r.models || []);
   aiNote(r.ok ? "ok" : "bad", r.ok
     ? `The key works. The model answered: <b>${escapeAttr(r.reply)}</b>`
-    : escapeAttr(r.error));
+    : escapeAttr(r.error) + ((r.models || []).length
+      ? " <b>Pick a model from the list under Model.</b>" : ""));
 };
 
 $("aiWrite").onclick = async () => {

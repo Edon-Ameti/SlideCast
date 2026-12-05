@@ -19,6 +19,30 @@ class FakeService(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    models = {
+        "/v1/models?limit=1000": {"data": [{"id": "claude-opus-5-5"}, {"id": "claude-haiku-5-5"}],
+                                  "has_more": False},
+        "/v1beta/models?pageSize=1000": {"models": [
+            {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/text-embedding-9", "supportedGenerationMethods": ["embedContent"]}]},
+        "/openai/v1/models": {"object": "list", "data": [{"id": "openai/gpt-oss-120b"},
+                                                         {"id": "llama-3.3-70b-versatile"}]},
+    }
+
+    def do_GET(self):
+        FakeService.seen.append({"path": self.path, "body": None,
+                                 "headers": {k.lower(): v for k, v in self.headers.items()}})
+        if FakeService.status != 200:
+            out, code = FakeService.error, FakeService.status
+        else:
+            out, code = FakeService.models.get(self.path, {"error": {"message": "no"}}), 200
+        data = json.dumps(out).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         # Header names are case-insensitive, and urllib sends "X-api-key".
@@ -144,6 +168,50 @@ class ProviderTest(unittest.TestCase):
             self.ask("anthropic")
         self.assertIn("invalid x-api-key", str(caught.exception))
         self.assertNotIn("sk-test", str(caught.exception))
+
+    def test_claude_model_list(self):
+        models = ai.list_models({"provider": "anthropic", "key": "sk-test", "base_url": self.base})
+        self.assertEqual(models, ["claude-haiku-5-5", "claude-opus-5-5"])
+        self.assertEqual(FakeService.seen[0]["headers"]["x-api-key"], "sk-test")
+        self.assertEqual(FakeService.seen[0]["headers"]["anthropic-version"], "2026-10-21")
+
+    def test_gemini_model_list_keeps_only_text_models(self):
+        models = ai.list_models({"provider": "gemini", "key": "g-test", "base_url": self.base})
+        self.assertEqual(models, ["gemini-4-hydrogen"])
+        self.assertEqual(FakeService.seen[0]["headers"]["x-goog-api-key"], "g-test")
+
+    def test_groq_model_list(self):
+        models = ai.list_models({"provider": "compatible", "key": "gsk-test",
+                                 "base_url": self.base + "/openai/v1"})
+        self.assertEqual(models, ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"])
+        self.assertEqual(FakeService.seen[0]["headers"]["authorization"], "Bearer gsk-test")
+        self.assertEqual(FakeService.seen[0]["headers"]["user-agent"], "SlideCast")
+
+    def test_model_list_with_a_wrong_key_is_explained(self):
+        FakeService.status = 401
+        with self.assertRaises(ai.AIError) as caught:
+            ai.list_models({"provider": "anthropic", "key": "sk-test", "base_url": self.base})
+        self.assertIn("did not accept the API key", str(caught.exception))
+
+    def test_key_test_still_lists_models_when_the_model_is_wrong(self):
+        import serve
+        from unittest import mock
+        from urllib import request as urlrequest
+        page = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
+        threading.Thread(target=page.serve_forever, daemon=True).start()
+        self.addCleanup(page.server_close)
+        self.addCleanup(page.shutdown)
+        settings = {"provider": "compatible", "key": "gsk-test", "model": "gone-model",
+                    "base_url": self.base + "/openai/v1"}
+        with mock.patch.object(ai, "complete",
+                               side_effect=ai.AIError("does not know that model")):
+            with urlrequest.urlopen(urlrequest.Request(
+                    f"http://127.0.0.1:{page.server_port}/ai/test",
+                    data=json.dumps({"ai": settings}).encode()), timeout=10) as answer:
+                result = json.loads(answer.read())
+        self.assertFalse(result["ok"])
+        self.assertIn("does not know that model", result["error"])
+        self.assertEqual(result["models"], ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"])
 
     def error_for(self, status, error, provider="anthropic"):
         FakeService.status, FakeService.error = status, error

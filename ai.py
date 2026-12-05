@@ -59,10 +59,12 @@ def _explain(status, raw, detail, label):
     return f"{label} answered with an error (HTTP {status}): {detail[:400]}"
 
 
-def _post(url, headers, body, label, timeout):
+def _request(url, headers, body, label, timeout):
+    """POST body as JSON, or GET when body is None; the answer's JSON back."""
     # Groq's firewall turns away Python's default User-Agent (HTTP 403, "error
     # code: 1010") before it even reads the key, so name the program instead.
-    req = urlrequest.Request(url, data=json.dumps(body).encode("utf-8"),
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urlrequest.Request(url, data=data,
                              headers={"Content-Type": "application/json",
                                       "User-Agent": "SlideCast", **headers})
     try:
@@ -83,35 +85,68 @@ def _post(url, headers, body, label, timeout):
         raise AIError(f"{label} took longer than {timeout}s to answer.")
 
 
-def complete(settings, system, prompt, timeout=300):
-    """One prompt in, the reply's text out.
-
-    settings: {"provider", "key", "model", "base_url"}; model and base_url may
-    be empty, meaning the provider's default.
-    """
+def _service(settings):
+    """provider, label, key and address from the page's settings, or why not."""
     provider = settings.get("provider", "")
     if provider not in PROVIDERS:
         raise AIError("Choose an AI service first.")
     info = PROVIDERS[provider]
     label = info["label"]
     key = (settings.get("key") or "").strip()
-    model = (settings.get("model") or "").strip() or info["model"]
     base = ((settings.get("base_url") or "").strip() or info["base_url"]).rstrip("/")
-    if not model:
-        raise AIError("Type the name of the model to use.")
     if not base:
         raise AIError("Type the service's address, e.g. http://localhost:11434/v1 for Ollama.")
     if not key and provider != "compatible":
         raise AIError(f"Paste your {label} API key first.")
+    return provider, label, key, base
+
+
+def _auth_headers(provider, key):
+    if provider == "anthropic":
+        return {"x-api-key": key, "anthropic-version": "2026-10-21"}
+    if provider == "gemini":
+        return {"x-goog-api-key": key}
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def list_models(settings, timeout=60):
+    """The names of the models the service offers this key, sorted, so the
+    page can offer them in a list instead of the user typing one."""
+    provider, label, key, base = _service(settings)
+    headers = _auth_headers(provider, key)
+    if provider == "anthropic":
+        data = _request(f"{base}/v1/models?limit=1000", headers, None, label, timeout)
+        names = [m.get("id") for m in data.get("data") or []]
+    elif provider == "gemini":
+        # Gemini also lists models that only embed or make images.
+        data = _request(f"{base}/v1beta/models?pageSize=1000", headers, None, label, timeout)
+        names = [m.get("name", "").removeprefix("models/") for m in data.get("models") or []
+                 if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+    else:
+        data = _request(f"{base}/models", headers, None, label, timeout)
+        names = [m.get("id") for m in data.get("data") or []]
+    return sorted(name for name in names if name)
+
+
+def complete(settings, system, prompt, timeout=300):
+    """One prompt in, the reply's text out.
+
+    settings: {"provider", "key", "model", "base_url"}; model and base_url may
+    be empty, meaning the provider's default.
+    """
+    provider, label, key, base = _service(settings)
+    model = (settings.get("model") or "").strip() or PROVIDERS[provider]["model"]
+    if not model:
+        raise AIError("Type the name of the model to use.")
 
     if provider == "anthropic":
         body = {"model": model, "max_tokens": 16000, "system": system,
                 "messages": [{"role": "user", "content": prompt}]}
-        headers = {"x-api-key": key, "anthropic-version": "2026-10-21"}
+        headers = _auth_headers(provider, key)
         if model in CLAUDE_FALLBACK_MODELS:
             body["fallbacks"] = "default"
             headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
-        data = _post(f"{base}/v1/messages", headers, body, label, timeout)
+        data = _request(f"{base}/v1/messages", headers, body, label, timeout)
         if data.get("stop_reason") == "refusal":
             raise AIError(f"{label} declined to write this. Try rewording the topic.")
         return "".join(b.get("text", "") for b in data.get("content", [])
@@ -120,8 +155,8 @@ def complete(settings, system, prompt, timeout=300):
     if provider == "gemini":
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}]}
-        data = _post(f"{base}/v1beta/models/{model}:generateContent",
-                     {"x-goog-api-key": key}, body, label, timeout)
+        data = _request(f"{base}/v1beta/models/{model}:generateContent",
+                        _auth_headers(provider, key), body, label, timeout)
         candidates = data.get("candidates") or []
         if not candidates:
             reason = (data.get("promptFeedback") or {}).get("blockReason", "no answer")
@@ -132,8 +167,8 @@ def complete(settings, system, prompt, timeout=300):
     # OpenAI's own models are served through its Responses API.
     if provider == "openai":
         body = {"model": model, "instructions": system, "input": prompt}
-        data = _post(f"{base}/responses", {"Authorization": f"Bearer {key}"}, body, label,
-                     timeout)
+        data = _request(f"{base}/responses", _auth_headers(provider, key), body, label,
+                        timeout)
         parts = [part for item in data.get("output") or [] if item.get("type") == "message"
                  for part in item.get("content") or []]
         if any(part.get("type") == "refusal" for part in parts):
@@ -144,8 +179,8 @@ def complete(settings, system, prompt, timeout=300):
     # Everything that copies OpenAI's chat format.
     body = {"model": model, "messages": [{"role": "system", "content": system},
                                          {"role": "user", "content": prompt}]}
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    data = _post(f"{base}/chat/completions", headers, body, label, timeout)
+    data = _request(f"{base}/chat/completions", _auth_headers(provider, key), body, label,
+                    timeout)
     choices = data.get("choices") or []
     if not choices:
         raise AIError(f"{label} gave no answer.")
