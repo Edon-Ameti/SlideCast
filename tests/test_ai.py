@@ -27,6 +27,7 @@ class FakeService(BaseHTTPRequestHandler):
             {"name": "models/text-embedding-9", "supportedGenerationMethods": ["embedContent"]}]},
         "/openai/v1/models": {"object": "list", "data": [{"id": "openai/gpt-oss-120b"},
                                                          {"id": "llama-3.3-70b-versatile"}]},
+        "/page/models": "<html>a web page, not an API</html>",
     }
 
     def do_GET(self):
@@ -36,7 +37,7 @@ class FakeService(BaseHTTPRequestHandler):
             out, code = FakeService.error, FakeService.status
         else:
             out, code = FakeService.models.get(self.path, {"error": {"message": "no"}}), 200
-        data = json.dumps(out).encode()
+        data = out.encode() if isinstance(out, str) else json.dumps(out).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -243,6 +244,18 @@ class ProviderTest(unittest.TestCase):
         self.assertIn("Wait a minute", message)
         self.assertIn("Rate limit reached", message)
 
+    def test_rate_limit_that_links_to_billing_is_still_a_rate_limit(self):
+        message = self.error_for(429, {"error": {"message": "Rate limit reached on tokens per "
+                                 "minute. Upgrade at https://console.groq.com/settings/billing",
+                                 "code": "rate_limit_exceeded"}}, "compatible")
+        self.assertIn("Wait a minute", message)
+        self.assertNotIn("no credit", message)
+
+    def test_error_as_a_list_is_read(self):
+        message = self.error_for(400, [{"error": {"code": 400, "message": "Bad thing"}}],
+                                 "gemini")
+        self.assertIn("Bad thing", message)
+
     def test_unknown_model_is_explained(self):
         self.assertIn("does not know that model", self.error_for(
             404, {"type": "error", "error": {"type": "not_found_error",
@@ -251,6 +264,11 @@ class ProviderTest(unittest.TestCase):
     def test_too_much_text_is_explained(self):
         self.assertIn("more text than", self.error_for(
             413, {"error": {"message": "Request too large"}}, "compatible"))
+
+    def test_an_address_that_is_not_an_api_is_explained(self):
+        with self.assertRaises(ai.AIError) as caught:
+            ai.list_models({"provider": "compatible", "key": "", "base_url": self.base + "/page"})
+        self.assertIn("Check the address", str(caught.exception))
 
     def test_other_errors_keep_the_status(self):
         self.assertIn("HTTP 500", self.error_for(500, {"error": {"message": "boom"}}))

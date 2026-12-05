@@ -302,14 +302,21 @@ turns it into a deck and a script and drops both into Inputs.
 It works with **Claude**, **OpenAI**, **Google Gemini**, or anything that speaks
 OpenAI's chat format at an address you give: OpenRouter, Groq, Mistral,
 DeepSeek, or a local Ollama or LM Studio, which needs no key and costs nothing.
-The model box is filled with a suggestion for the chosen service; type any
-other model name to use it.
+The model box is filled with a suggestion for the chosen service. **Test the
+key** also asks the service which models your key can use and offers them in a
+list under the box; pick one, or type any model name yourself.
+
+For Groq's free plan, choose OpenAI-compatible, put
+`https://api.groq.com/openai/v1` as the address and `openai/gpt-oss-120b` as the
+model. OpenAI's own models are reached through its Responses API.
 
 **You use your own API key, so the AI service bills you directly.** The key is
 kept in the page only. It is sent to the local SlideCast server with each AI
 request, used for that one call, and never written to `session.json`, the log
 or anywhere else. Reloading the page forgets it. **Test the key** makes a tiny
-call to check it works.
+call to check it works. When something goes wrong, the message says what to do
+about it (wrong key, no credit left, rate limit, unknown model, too much text)
+and quotes the service's own words.
 
 The AI writes the content only; the design is SlideCast's own
 (`deck_template.py`). Every size in it is measured from the frame, so the same

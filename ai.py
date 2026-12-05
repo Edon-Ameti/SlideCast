@@ -36,7 +36,7 @@ class AIError(RuntimeError):
     """A message fit to show the user as it is."""
 
 
-def _explain(status, raw, detail, label):
+def _explain_service_error(status, raw, detail, label):
     """What to do about a service's error, followed by the service's own words.
     raw is the whole answer in lower case: the reason is sometimes only in its
     error code (OpenAI's "credit_balance_exhausted", Anthropic's "billing_error")."""
@@ -44,22 +44,26 @@ def _explain(status, raw, detail, label):
     if status == 401 or "api key not valid" in raw or "incorrect api key" in raw:
         return (f"{label} did not accept the API key. Check that you pasted all of it, "
                 f"and that it is a key for this service." + said)
-    if status == 402 or any(word in raw for word in ("credit", "billing", "insufficient_quota")):
+    # Only the services' own credit signals: Groq's rate-limit message links to
+    # its billing page and Gemini's says "check your plan and billing details".
+    if status == 402 or any(signal in raw for signal in
+                            ("credit balance", "credit_balance", "billing_error",
+                             "insufficient_quota")):
         return (f"Your {label} account has no credit left. Add some, or check your plan, "
                 f"on the service's website." + said)
     if status == 429:
         return (f"{label} is limiting how fast you can send requests. Wait a minute and try "
                 f"again; on a free plan, the day's allowance may also be used up." + said)
     if status == 404:
-        return (f"{label} does not know that model. Click Test the key and pick one from "
-                f"the model list." + said)
+        return (f"{label} does not know that model, or the address is wrong. Click Test the "
+                f"key and pick one from the model list." + said)
     if status == 413:
         return (f"That is more text than {label} takes at once. Try fewer slides or a "
                 f"shorter script." + said)
     return f"{label} answered with an error (HTTP {status}): {detail[:400]}"
 
 
-def _request(url, headers, body, label, timeout):
+def _request_json(url, headers, body, label, timeout):
     """POST body as JSON, or GET when body is None; the answer's JSON back."""
     # Groq's firewall turns away Python's default User-Agent (HTTP 403, "error
     # code: 1010") before it even reads the key, so name the program instead.
@@ -69,23 +73,30 @@ def _request(url, headers, body, label, timeout):
                                       "User-Agent": "SlideCast", **headers})
     try:
         with urlrequest.urlopen(req, timeout=timeout) as response:
-            return json.loads(response.read())
+            answer = response.read()
+        try:
+            return json.loads(answer)
+        except ValueError:
+            raise AIError(f"{label} answered {url} with something other than JSON. "
+                          f"Check the address.")
     except urlerror.HTTPError as exc:
         raw = detail = exc.read().decode("utf-8", "replace")
         try:
             parsed = json.loads(detail)
-            err = parsed.get("error", parsed)
+            if isinstance(parsed, list) and parsed:      # Gemini, on some errors
+                parsed = parsed[0]
+            err = parsed.get("error", parsed) if isinstance(parsed, dict) else parsed
             detail = err.get("message", detail) if isinstance(err, dict) else str(err)
         except ValueError:
             pass
-        raise AIError(_explain(exc.code, raw.lower(), detail, label))
+        raise AIError(_explain_service_error(exc.code, raw.lower(), detail, label))
     except urlerror.URLError as exc:
         raise AIError(f"Could not reach {label} at {url}: {exc.reason}")
     except TimeoutError:
         raise AIError(f"{label} took longer than {timeout}s to answer.")
 
 
-def _service(settings):
+def _resolve_service(settings):
     """provider, label, key and address from the page's settings, or why not."""
     provider = settings.get("provider", "")
     if provider not in PROVIDERS:
@@ -112,18 +123,18 @@ def _auth_headers(provider, key):
 def list_models(settings, timeout=60):
     """The names of the models the service offers this key, sorted, so the
     page can offer them in a list instead of the user typing one."""
-    provider, label, key, base = _service(settings)
+    provider, label, key, base = _resolve_service(settings)
     headers = _auth_headers(provider, key)
     if provider == "anthropic":
-        data = _request(f"{base}/v1/models?limit=1000", headers, None, label, timeout)
+        data = _request_json(f"{base}/v1/models?limit=1000", headers, None, label, timeout)
         names = [m.get("id") for m in data.get("data") or []]
     elif provider == "gemini":
         # Gemini also lists models that only embed or make images.
-        data = _request(f"{base}/v1beta/models?pageSize=1000", headers, None, label, timeout)
+        data = _request_json(f"{base}/v1beta/models?pageSize=1000", headers, None, label, timeout)
         names = [m.get("name", "").removeprefix("models/") for m in data.get("models") or []
                  if "generateContent" in (m.get("supportedGenerationMethods") or [])]
     else:
-        data = _request(f"{base}/models", headers, None, label, timeout)
+        data = _request_json(f"{base}/models", headers, None, label, timeout)
         names = [m.get("id") for m in data.get("data") or []]
     return sorted(name for name in names if name)
 
@@ -134,7 +145,7 @@ def complete(settings, system, prompt, timeout=300):
     settings: {"provider", "key", "model", "base_url"}; model and base_url may
     be empty, meaning the provider's default.
     """
-    provider, label, key, base = _service(settings)
+    provider, label, key, base = _resolve_service(settings)
     model = (settings.get("model") or "").strip() or PROVIDERS[provider]["model"]
     if not model:
         raise AIError("Type the name of the model to use.")
@@ -146,7 +157,7 @@ def complete(settings, system, prompt, timeout=300):
         if model in CLAUDE_FALLBACK_MODELS:
             body["fallbacks"] = "default"
             headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
-        data = _request(f"{base}/v1/messages", headers, body, label, timeout)
+        data = _request_json(f"{base}/v1/messages", headers, body, label, timeout)
         if data.get("stop_reason") == "refusal":
             raise AIError(f"{label} declined to write this. Try rewording the topic.")
         return "".join(b.get("text", "") for b in data.get("content", [])
@@ -155,7 +166,7 @@ def complete(settings, system, prompt, timeout=300):
     if provider == "gemini":
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}]}
-        data = _request(f"{base}/v1beta/models/{model}:generateContent",
+        data = _request_json(f"{base}/v1beta/models/{model}:generateContent",
                         _auth_headers(provider, key), body, label, timeout)
         candidates = data.get("candidates") or []
         if not candidates:
@@ -167,7 +178,7 @@ def complete(settings, system, prompt, timeout=300):
     # OpenAI's own models are served through its Responses API.
     if provider == "openai":
         body = {"model": model, "instructions": system, "input": prompt}
-        data = _request(f"{base}/responses", _auth_headers(provider, key), body, label,
+        data = _request_json(f"{base}/responses", _auth_headers(provider, key), body, label,
                         timeout)
         parts = [part for item in data.get("output") or [] if item.get("type") == "message"
                  for part in item.get("content") or []]
@@ -179,7 +190,7 @@ def complete(settings, system, prompt, timeout=300):
     # Everything that copies OpenAI's chat format.
     body = {"model": model, "messages": [{"role": "system", "content": system},
                                          {"role": "user", "content": prompt}]}
-    data = _request(f"{base}/chat/completions", _auth_headers(provider, key), body, label,
+    data = _request_json(f"{base}/chat/completions", _auth_headers(provider, key), body, label,
                     timeout)
     choices = data.get("choices") or []
     if not choices:
