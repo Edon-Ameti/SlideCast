@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import json
+import re
 import threading
 import time
 import subprocess
@@ -65,7 +66,7 @@ def voice_key(payload):
     spoken = payload.get("voice_script") or payload.get("script", "")
     parts = [spoken] + [token(o.get(k)) for k in
              ("voice", "speed", "lead_in", "tail", "gap_sentence", "gap_slide",
-              "chunk")] + [d.load_pronunciations()]
+              "chunk")] + [d.every_pronunciation(d.MY_PRONUNCIATIONS)]
     return hashlib.sha1(json.dumps(parts).encode("utf-8")).hexdigest()
 
 
@@ -102,15 +103,50 @@ VOICES = ["af_sky", "af_heart", "af_bella", "af_nicole", "af_sarah", "af_nova",
           "pf_dora", "pm_alex", "pm_santa",
           "hf_alpha", "hf_beta", "hm_omega", "hm_psi"]
 
-JOB = {"running": False, "kind": None, "log": [], "error": None, "result": None}
+JOB = {"running": False, "kind": None, "log": [], "error": None, "result": None,
+       "started": None}
 
 
 def reset_job(kind="build"):
-    JOB.update(running=True, kind=kind, log=[], error=None, result=None)
+    JOB.update(running=True, kind=kind, log=[], error=None, result=None,
+               started=time.time())
 
 
 def log(message):
     JOB["log"].append(str(message))
+
+
+BUILD_STEPS = ["Voice engine", "Voice", "Slides", "Subtitles", "Video"]
+
+
+def build_progress(lines):
+    """Which step of BUILD_STEPS the build log has reached, for the page.
+
+    step is an index into BUILD_STEPS, or len(BUILD_STEPS) once done. part is
+    [done, total] where the step can be counted, such as slides rendered.
+    """
+    step, part, detail = 0, None, ""
+    for line in lines:
+        text = line.strip()
+        reached = (1 if text.startswith(("generating speech", "using the voice already")) else
+                   2 if text == "rendering slides" else
+                   3 if text.startswith(("aligning words", "reusing the word alignment",
+                                         "subtitles:")) else
+                   4 if text == "encoding" else
+                   5 if text.startswith("done:") else None)
+        if reached is not None and reached > step:
+            step, part, detail = reached, None, ""
+            continue
+        if step == 0:
+            detail = text
+            parts = re.match(r"Downloading Kokoro: (\d+) of (\d+) parts", text)
+            part = [int(parts[1]), int(parts[2])] if parts else None
+        elif step in (1, 2):
+            slide = re.match(r"(rendering )?slide (\d+)/(\d+)", text)
+            if slide and bool(slide[1]) == (step == 2):
+                part = [int(slide[2]), int(slide[3])]
+                detail = f"slide {slide[2]} of {slide[3]}"
+    return {"names": BUILD_STEPS, "step": step, "part": part, "detail": detail}
 
 
 def write_inputs(payload):
@@ -153,7 +189,7 @@ def job(payload):
             voice=o.get("voice", "af_sky"),
             speed=float(o.get("speed", 1.0)),
             kokoro=o.get("kokoro") or kokoro.convert_url(),
-            pronunciations=str(d.PRONUNCIATIONS),
+            pronunciations=str(d.MY_PRONUNCIATIONS),
             lead_in=float(o.get("lead_in", 0.6)),
             tail=float(o.get("tail", 1.2)),
             gap_sentence=float(o.get("gap_sentence", 0.28)),
@@ -191,7 +227,7 @@ def job(payload):
             raise RuntimeError("Slide gap must be at least twice the fade length, "
                                "or the fade would cover speech.")
         # Bring Kokoro up rather than failing halfway through the build.
-        state = kokoro.ensure(log)
+        state = kokoro.ensure(log, wait_for_other_start=True)
         if not state["ok"]:
             raise RuntimeError(state["error"])
         key = voice_key(payload)
@@ -226,7 +262,7 @@ def voice_job(payload):
             script=str(WORK / "voiceover.txt"),
             voice=o.get("voice", "af_sky"), speed=float(o.get("speed", 1.0)),
             kokoro=o.get("kokoro") or kokoro.convert_url(),
-            pronunciations=str(d.PRONUNCIATIONS),
+            pronunciations=str(d.MY_PRONUNCIATIONS),
             lead_in=float(o.get("lead_in", 0.6)), tail=float(o.get("tail", 1.2)),
             gap_sentence=float(o.get("gap_sentence", 0.28)),
             gap_slide=float(o.get("gap_slide", 1.1)),
@@ -236,7 +272,7 @@ def voice_job(payload):
             log("that voice is already generated")
             JOB["result"] = {"cached": True}
             return
-        state = kokoro.ensure(log)
+        state = kokoro.ensure(log, wait_for_other_start=True)
         if not state["ok"]:
             raise RuntimeError(state["error"])
         slides = d.parse_script(opts.script)
@@ -342,15 +378,46 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_file(self, path, ctype):
-        if not Path(path).exists():
+        # A player skips ahead by asking for part of the file ("Range:
+        # bytes=start-end"); answered with the whole file, it can only play from
+        # the beginning. Only that part is read, not the whole video each time.
+        try:
+            size = Path(path).stat().st_size
+            start, end = 0, size - 1
+            wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+            partial = bool(wanted and any(wanted.groups()))
+            if partial:
+                first, last = wanted.groups()
+                if first:
+                    start = int(first)
+                    end = min(int(last), size - 1) if last else size - 1
+                else:                               # "bytes=-500": the last 500
+                    start = max(size - int(last), 0)
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            with open(path, "rb") as file:
+                file.seek(start)
+                data = file.read(end - start + 1)
+        except FileNotFoundError:            # also when a build deletes it mid-request
             return self.send(404, json.dumps({"error": "not built yet"}))
-        data = Path(path).read_bytes()
-        self.send_response(200)
+        if partial:
+            # From what was read: a build may be rewriting the file right now.
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{start + len(data) - 1}/{size}")
+        else:
+            self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Accept-Ranges", "none")
+        self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            pass    # the player dropped this part to jump somewhere else
 
     def do_GET(self):
         route = self.path.split("?")[0]
@@ -367,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/ai/providers":
             return self.send(200, json.dumps(ai.PROVIDERS))
         if route == "/status":
-            return self.send(200, json.dumps(JOB))
+            return self.send(200, json.dumps({**JOB, "progress": build_progress(JOB["log"])}))
         if route == "/kokoro":
             # The page passes the URL its own field holds, so the status line
             # reports on the Kokoro the build will actually call.
@@ -415,7 +482,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/subs":
             return self.send_file(WORK / "build" / "subs.srt", "text/plain; charset=utf-8")
         if route == "/pronunciations":
-            return self.send(200, json.dumps(d.load_pronunciations(), ensure_ascii=False))
+            # Only the user's own words: the built-in ones apply without being shown.
+            return self.send(200, json.dumps(d.load_pronunciations(d.MY_PRONUNCIATIONS),
+                                             ensure_ascii=False))
         if route == "/chapters":
             return self.send_file(WORK / "video-chapters.txt", "text/plain; charset=utf-8")
         if route == "/thumbnail":
@@ -446,7 +515,7 @@ class Handler(BaseHTTPRequestHandler):
                 # mistake: it builds fine but Kokoro mispronounces dbt, AI, query.
                 # Words the pronunciation list covers count as marked up.
                 "has_markup": bool(d.MARKUP.search(
-                    d.apply_pronunciations(script, d.load_pronunciations()))),
+                    d.apply_pronunciations(script, d.every_pronunciation(d.MY_PRONUNCIATIONS)))),
                 "script_slides": len(parsed),
                 "sentences": [len(d.split_sentences(s["paragraph"])) for s in parsed],
                 "labels": [s["label"] for s in parsed],
@@ -456,12 +525,33 @@ class Handler(BaseHTTPRequestHandler):
         # The AI routes get the user's API key in the body of each request. It is
         # used for that call only: never logged, never written to disk.
         if route == "/ai/test":
+            settings = payload.get("ai", {})
+            # The model list first: it needs only the key, so it still helps
+            # when the model typed in is what is wrong.
             try:
-                reply = ai.complete(payload.get("ai", {}), "Reply with the single word OK.",
+                models = ai.list_models(settings)
+            except ai.AIError:
+                models = []
+            # No model picked yet and the list loaded: the key works, and
+            # picking one is the next step rather than an error.
+            provider = ai.PROVIDERS.get(settings.get("provider"), {})
+            if models and not ((settings.get("model") or "").strip() or provider.get("model")):
+                return self.send(200, json.dumps({"ok": True, "pick": True, "models": models}))
+            try:
+                reply = ai.complete(settings, "Reply with the single word OK.",
                                     "Are you there?", timeout=60)
-                return self.send(200, json.dumps({"ok": True, "reply": reply.strip()[:80]}))
+                return self.send(200, json.dumps({"ok": True, "reply": reply.strip()[:80],
+                                                  "models": models}))
             except ai.AIError as exc:
-                return self.send(200, json.dumps({"ok": False, "error": str(exc)}))
+                return self.send(200, json.dumps({"ok": False, "error": str(exc),
+                                                  "models": models}))
+
+        if route == "/ai/estimate":
+            # Arithmetic only: no AI call, so it needs no key and costs nothing.
+            count = max(2, min(15, int(payload.get("slides") or 6)))
+            return self.send(200, json.dumps(ai.estimate_cost(
+                payload.get("ai", {}), payload.get("topic") or "", count,
+                bool(payload.get("translate")), bool(payload.get("translate_slides")))))
 
         if route == "/ai/deck":
             try:
@@ -523,7 +613,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/pronunciations":
             entries = {w.strip(): s.strip() for w, s in payload.get("entries", {}).items()
                        if w.strip() and s.strip()}
-            d.PRONUNCIATIONS.write_text(
+            d.MY_PRONUNCIATIONS.write_text(
                 json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             return self.send(200, json.dumps({"ok": True, "count": len(entries)}))
 
@@ -616,18 +706,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/kokoro/start":
             # If the startup thread already holds the lock, wait for it rather
-            # than telling the user their click failed.
-            result = kokoro.ensure(log=lambda m: None)
-            if not result.get("ok") and "already being started" in str(result.get("error")):
-                for _ in range(60):
-                    time.sleep(2)
-                    if kokoro.api_alive():
-                        result = {"ok": True, "action": "started"}
-                        break
-                else:
-                    result = {"ok": False,
-                              "error": "Kokoro was already being started but has "
-                                       "not answered yet. Give it a moment."}
+            # than telling the user their click failed. The page shows its
+            # progress meanwhile.
+            result = kokoro.ensure(log=lambda m: None, wait_for_other_start=True)
             return self.send(200, json.dumps(result))
 
         if route == "/session":

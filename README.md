@@ -240,6 +240,11 @@ You do not need to start Kokoro, or even Docker, by hand.
   or just the API.
 - **Every build** calls the same check first, so a build cannot get halfway in
   and then fail on a dead connection.
+- **While it comes up** the panel shows each step with a spinner: Docker
+  starting, the first download of the Kokoro image (about 12 GB, with a bar
+  counting its parts), the container starting. If Docker is not installed it
+  links to the Docker Desktop download. A build shows its own step list and
+  elapsed time, with the full log under Show details.
 
 If Docker Desktop is closed it is launched and waited for (up to 3 minutes), then
 `docker start kokoro-ui` runs, then it waits for the API. If the container has
@@ -302,14 +307,21 @@ turns it into a deck and a script and drops both into Inputs.
 It works with **Claude**, **OpenAI**, **Google Gemini**, or anything that speaks
 OpenAI's chat format at an address you give: OpenRouter, Groq, Mistral,
 DeepSeek, or a local Ollama or LM Studio, which needs no key and costs nothing.
-The model box is filled with a suggestion for the chosen service; type any
-other model name to use it.
+The model list starts with a suggestion for the chosen service. **Test the
+key** also asks the service which models your key can use and fills the list
+with them, so you pick the model instead of typing its name.
+
+For Groq's free plan, choose OpenAI-compatible, put
+`https://api.groq.com/openai/v1` as the address and `openai/gpt-oss-120b` as the
+model. OpenAI's own models are reached through its Responses API.
 
 **You use your own API key, so the AI service bills you directly.** The key is
 kept in the page only. It is sent to the local SlideCast server with each AI
 request, used for that one call, and never written to `session.json`, the log
 or anywhere else. Reloading the page forgets it. **Test the key** makes a tiny
-call to check it works.
+call to check it works. When something goes wrong, the message says what to do
+about it (wrong key, no credit left, rate limit, unknown model, too much text)
+and quotes the service's own words.
 
 The AI writes the content only; the design is SlideCast's own
 (`deck_template.py`). Every size in it is measured from the frame, so the same
@@ -328,10 +340,15 @@ written, which is what the subtitles show; words that already carry markup are
 left alone; a longer entry wins, so `VS Code` beats `VS`. **Hear it** speaks
 one word with its sound so you can check it by ear.
 
-The list lives in `pronunciations.json`, seeded with the words the comparison
-videos marked by hand, and applies to English voices only. With it a plain
-script works, so the no-markup warning now only appears when the script has
-no markup *and* no listed word.
+There are two lists, and both apply to English voices only. The built-in one
+is `pronunciations.json`, seeded with the words the comparison videos marked by
+hand (dbt, AI, Postgres, GitHub and others); it is not shown on the page. The
+page shows and edits only your own words, saved to `my-pronunciations.json`,
+which git ignores. Your words go on top of the built-in ones and win where both
+have the same word. With them a plain script works, so the no-markup warning
+only appears when the script has no markup *and* no listed word. On the command
+line, `--pronunciations file.json` replaces your own list, still on top of the
+built-in one.
 
 ## Formats: video, Short, square or portrait
 

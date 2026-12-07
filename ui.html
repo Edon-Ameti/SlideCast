@@ -47,6 +47,27 @@
   .status.warn{border-color:rgba(255,194,75,.5);color:var(--warn)}
   .status.bad{border-color:rgba(255,95,86,.45);color:var(--bad)}
   .status + .status{margin-top:8px}
+  .status:empty{display:none}
+  .status a{color:var(--orange2)}
+  /* Loaders: a spinner for "working on it", a bar where the work can be counted. */
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .spinner,button.busy::before{content:"";display:inline-block;width:11px;height:11px;
+       margin-right:8px;vertical-align:-1px;border:2px solid currentColor;
+       border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+  .bar{height:6px;border-radius:3px;background:var(--line);margin-top:9px;overflow:hidden}
+  .bar > div{height:100%;background:linear-gradient(90deg,var(--orange),var(--orange2));
+             transition:width .4s}
+  .steps{list-style:none;padding:0;margin:12px 0 0;display:flex;flex-wrap:wrap;
+         gap:6px 18px;font-size:13px;color:var(--muted)}
+  .steps li::before{content:"\25CB";margin-right:6px}
+  .steps li.ticked{color:var(--ok)}
+  .steps li.ticked::before{content:"\2713"}
+  .steps li.now{color:var(--text);font-weight:700}
+  .steps li.now::before{content:"\25CF";color:var(--orange2)}
+  .steps li.failed{color:var(--bad)}
+  .steps li.failed::before{content:"\2715"}
+  .steps .part{font-weight:400;color:var(--muted);margin-left:4px}
+  details.log summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:12px}
   .btn{font-size:15px;font-weight:800;padding:13px 26px;border-radius:7px;cursor:pointer;
        border:1px solid transparent;font-family:inherit}
   .btn.primary{background:linear-gradient(135deg,var(--orange),var(--orange2));color:#120a03}
@@ -90,6 +111,7 @@
          flex-direction:column}
   .modal h3{margin:0 0 4px;font-size:18px;font-weight:800}
   .modal .why{color:var(--muted);font-size:12.5px;margin:0 0 16px}
+  .modal .hint a{color:var(--orange2)}
   .modal textarea{flex:1;min-height:46vh;width:100%;background:#05060a;color:var(--text);
       border:1px solid var(--line);border-radius:6px;padding:13px;resize:vertical;
       font:12.5px/1.65 Consolas,"Cascadia Mono",monospace}
@@ -141,7 +163,7 @@
        never saved, and reloading the page forgets it.</p>
     <div class="grid g3">
       <div><label>AI service</label><select id="aiProvider"></select></div>
-      <div><label>Model</label><input type="text" id="aiModel"></div>
+      <div><label>Model</label><select id="aiModel"></select></div>
       <div id="aiBaseWrap" hidden><label>Address</label>
         <input type="text" id="aiBase" placeholder="e.g. http://localhost:11434/v1"></div>
     </div>
@@ -163,6 +185,7 @@
        of the four.</p>
     <div class="row" style="margin-top:6px">
       <button class="btn primary" id="aiWrite">Write the deck</button>
+      <button class="btn secondary" id="aiAll" hidden>Generate everything with AI</button>
     </div>
     <div id="aiStatus"></div>
     <div id="aiReview" hidden>
@@ -251,9 +274,9 @@
        publishes <b>7860</b>. Type your own URL to override it &mdash; the status line below then
        reports on that URL rather than on the container.</p>
     <label style="margin-top:16px">Pronunciations</label>
-    <p class="hint" style="margin:0 0 10px">Words Kokoro gets wrong, with the sound to use instead.
-       Every match in the script gets its markup added automatically, so you can write the script
-       as plain text. Matching ignores upper and lower case. English voices only.</p>
+    <p class="hint" style="margin:0 0 10px">Your own words Kokoro gets wrong, with the sound to use
+       instead. Every match in the script gets its markup added automatically, so you can write the
+       script as plain text. Matching ignores upper and lower case. English voices only.</p>
     <div id="pronList"></div>
     <div class="row" style="margin-top:8px">
       <button class="mini" id="pronAdd">Add a word</button>
@@ -417,7 +440,11 @@
          showing.</p>
     </div>
     <div id="resultNote"></div>
-    <pre id="log" hidden></pre>
+    <div id="buildBox" hidden>
+      <div class="status" id="buildNow"></div>
+      <ol class="steps" id="buildSteps"></ol>
+      <details class="log" id="logWrap"><summary>Show details</summary><pre id="log"></pre></details>
+    </div>
     <div id="player"></div>
   </div>
 
@@ -483,6 +510,20 @@
       <button class="mini" id="confirmCancel">Go back</button>
       <button class="btn primary" id="confirmGo" style="font-size:14px;padding:10px 20px">
         Everything is correct, build it</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="costOverlay" hidden>
+  <div class="modal" style="max-width:620px">
+    <h3>Before the AI starts</h3>
+    <p class="why">Your own key pays for this, so here is roughly what it costs.</p>
+    <div class="check" id="costList"></div>
+    <div id="costTotal"></div>
+    <div class="foot">
+      <button class="mini" id="costCancel">Cancel</button>
+      <button class="btn primary" id="costGo" style="font-size:14px;padding:10px 20px">
+        Go ahead</button>
     </div>
   </div>
 </div>
@@ -628,40 +669,71 @@ function aiSettings() {
 
 function aiProviderChanged(keepModel) {
   const p = AI_PROVIDERS[$("aiProvider").value] || {};
-  if (!keepModel || !$("aiModel").value) $("aiModel").value = p.model || "";
-  $("aiModel").placeholder = p.model ? "" : "e.g. llama3.3 or openai/gpt-6-astra";
+  setAiModels([], (keepModel && $("aiModel").value) || p.model || "");
   $("aiBaseWrap").hidden = $("aiProvider").value !== "compatible";
 }
-$("aiProvider").onchange = () => { aiProviderChanged(false); saveSession(); };
+$("aiProvider").onchange = () => { aiProviderChanged(false); keyTested(false); saveSession(); };
+
+/* Generate everything shows only once Test the key has worked and a model is
+   picked. A new key or address has not been tested yet. */
+let aiKeyWorks = false;
+function keyTested(works) {
+  aiKeyWorks = works;
+  $("aiAll").hidden = !(aiKeyWorks && $("aiModel").value);
+}
+$("aiKey").addEventListener("input", () => keyTested(false));
+$("aiBase").addEventListener("input", () => keyTested(false));
+$("aiModel").addEventListener("change", () => keyTested(aiKeyWorks));
+
+/* The model is picked from a list. Test the key fills it with the models the
+   key can use; until then it holds the chosen model or the service's default. */
+function setAiModels(models, current) {
+  const names = current && !models.includes(current) ? [current, ...models] : models;
+  const options = names.map(m => `<option value="${escapeAttr(m)}">${escapeAttr(m)}</option>`);
+  if (!current) options.unshift(`<option value="">${models.length
+    ? "Pick a model" : "Click Test the key to load the models"}</option>`);
+  $("aiModel").innerHTML = options.join("");
+  $("aiModel").value = current;
+}
+
+/* A button that is waiting on the AI service: disabled, with a spinner. */
+function setBusy(id, busy) {
+  $(id).disabled = busy;
+  $(id).classList.toggle("busy", busy);
+}
 
 function aiNote(cls, html) {
   $("aiStatus").innerHTML = `<div class="status ${cls}">${html}</div>`;
 }
 
 $("aiTest").onclick = async () => {
-  $("aiTest").disabled = true;
+  setBusy("aiTest", true);
   aiNote("", "Asking the AI service&hellip;");
   const r = await fetch("/ai/test", {method: "POST", body: JSON.stringify({ai: aiSettings()})})
     .then(x => x.json()).catch(() => ({ok: false, error: "SlideCast did not answer."}));
-  $("aiTest").disabled = false;
+  setBusy("aiTest", false);
+  setAiModels(r.models || [], $("aiModel").value);
+  keyTested(!!r.ok);
+  if (r.pick) return aiNote("", `The key works. Now pick a model from the Model list.`);
   aiNote(r.ok ? "ok" : "bad", r.ok
     ? `The key works. The model answered: <b>${escapeAttr(r.reply)}</b>`
     : escapeAttr(r.error));
 };
 
 $("aiWrite").onclick = async () => {
-  $("aiWrite").disabled = true;
+  setBusy("aiWrite", true);
   aiNote("warn", "Writing the deck. This usually takes under a minute&hellip;");
   const r = await fetch("/ai/deck", {method: "POST", body: JSON.stringify(
     {ai: aiSettings(), topic: $("aiTopic").value, slides: num("aiSlides"),
      format: currentFormat})})
     .then(x => x.json()).catch(() => ({ok: false, error: "SlideCast did not answer."}));
-  $("aiWrite").disabled = false;
+  setBusy("aiWrite", false);
   if (!r.ok) return aiNote("bad", escapeAttr(r.error));
   aiDeck = r.deck;
   aiNote("ok", `Written: <b>${aiDeck.slides.length}</b> slides. Check them below.`);
   renderAiReview();
   saveSession();
+  return true;
 };
 
 /* Every field edits aiDeck directly, so Use this sends exactly what is shown. */
@@ -707,7 +779,71 @@ $("aiUse").onclick = async () => {
     ? `Loaded into Inputs, but check this: ${escapeAttr(r.problem)}.`
     : "Loaded into Inputs below. Pick a voice and build, or keep editing and press Use this again.");
   await inspect();
+  return true;
 };
+
+/* Generate everything first shows what it may cost; nothing is sent to the
+   AI service until Go ahead. */
+$("aiAll").onclick = async () => {
+  if (buildRunning) return aiNote("warn", "A video is being built right now. Wait for it to "
+                                        + "finish, then try again.");
+  const want = translationWanted();
+  const cost = await fetch("/ai/estimate", {method: "POST", body: JSON.stringify(
+    {ai: {provider: $("aiProvider").value, model: $("aiModel").value,
+          base_url: $("aiBase").value.trim()},
+     topic: $("aiTopic").value, slides: num("aiSlides"),
+     translate: !!want, translate_slides: !!(want && want.slides)})})
+    .then(x => x.json()).catch(() => null);
+  if (!cost) return aiNote("bad", "SlideCast did not answer.");
+  showCost(cost);
+};
+$("costCancel").onclick = () => { $("costOverlay").hidden = true; };
+$("costGo").onclick = () => { $("costOverlay").hidden = true; generateEverything(); };
+
+function dollars(amount) {
+  return amount < 0.01 ? "under $0.01" : `about $${amount.toFixed(2)}`;
+}
+
+function showCost(cost) {
+  const t = cost.tokens, count = x => x.toLocaleString("en-US");
+  $("costList").innerHTML = [["Model", escapeAttr(cost.model)], ...cost.steps].map(([k, v]) =>
+    `<div><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
+  const page = cost.pricing_url
+    ? `Its <a href="${cost.pricing_url}" target="_blank" rel="noopener">price page</a> is the
+       final word.` : "Check your service's own price page.";
+  $("costTotal").innerHTML = cost.usd
+    ? `<div class="status">Usual cost: <b>${dollars(cost.usd.usual)}</b>. ${cost.capped
+         ? "The most it could cost" : "If every answer runs long"}:
+         <b>${dollars(cost.usd.most)}</b>, when every call needs its second try and writes
+         ${cost.capped ? "the longest answer allowed" : "16,000 tokens"}.</div>
+       <p class="hint">Prices as of ${cost.prices_checked}. ${page} On a free plan, such as Groq's or
+         Gemini's free tier, it costs nothing within the day's allowance.</p>`
+    : `<div class="status warn">SlideCast doesn't know this model's price. It will use about
+         <b>${count(t.usual.in + t.usual.out)}</b> tokens, and at most about
+         <b>${count(t.most.in + t.most.out)}</b>.</div>
+       <p class="hint">${page} A model on your own computer, such as Ollama, costs
+         nothing.</p>`;
+  $("costOverlay").hidden = false;
+}
+
+/* One click from topic to video: write, load into Inputs, translate if a
+   language is chosen under Voice, then the usual checklist before the build. */
+async function generateEverything() {
+  setBusy("aiAll", true);
+  try {
+    if (!await $("aiWrite").onclick() || !await $("aiUse").onclick()) return;
+    if (translationWanted()) {
+      await $("translateGo").onclick();
+      if (!translationReady()) return aiNote("bad", "The deck is in Inputs, but the "
+                                         + "translation did not work. See 3 &middot; Voice below.");
+    }
+    if ($("go").disabled) return aiNote("warn", "The deck is in Inputs, but something below "
+                                            + "still needs you before it can build.");
+    $("go").onclick();
+  } finally {
+    setBusy("aiAll", false);
+  }
+}
 
 /* ---- translation: the voice, and optionally subtitles and slides ---- */
 let translation = null;   // {lang, slides, source, sourceDeck, script, deck}
@@ -754,13 +890,13 @@ $("slidesLang").addEventListener("change", updateTranslationUI);
 $("translateGo").onclick = async () => {
   const want = translationWanted();
   if (!scriptText) return aiNoteIn("translateStatus", "bad", "Load the voiceover script first.");
-  $("translateGo").disabled = true;
+  setBusy("translateGo", true);
   aiNoteIn("translateStatus", "warn", `Translating into ${LANGUAGES[want.lang].name}&hellip;`);
   const r = await fetch("/ai/translate", {method: "POST", body: JSON.stringify(
     {ai: aiSettings(), target: want.lang, script: scriptText, slides: want.slides,
      deck: deckText, ai_deck: deckFromAI ? aiDeck : null})})
     .then(x => x.json()).catch(() => ({ok: false, error: "SlideCast did not answer."}));
-  $("translateGo").disabled = false;
+  setBusy("translateGo", false);
   if (!r.ok) return aiNoteIn("translateStatus", "bad", escapeAttr(r.error));
   translation = {lang: want.lang, slides: want.slides, source: scriptText,
                  sourceDeck: deckText, script: r.script, deck: r.deck};
@@ -945,11 +1081,17 @@ function renderAssets() {
   });
 }
 
-/* ---- pronunciations: saved to pronunciations.json as you edit ---- */
+/* ---- pronunciations: the user's own words, saved to my-pronunciations.json as
+   you edit. The built-in list applies too but is not shown here. ---- */
 let pronunciations = [];   // [[word, sound], ...] in display order
 let pronTimer = null;
 
 function renderPronunciations() {
+  if (!pronunciations.length) {
+    $("pronList").innerHTML = `<p class="hint" style="margin:0 0 10px">No words of your own
+      yet. Common tech words like AI, GitHub and Postgres are already handled.</p>`;
+    return;
+  }
   $("pronList").innerHTML = pronunciations.map(([word, sound], i) => `
     <div class="asset" style="grid-template-columns:1fr 1.3fr 80px 80px">
       <input type="text" class="pw" data-i="${i}" value="${escapeAttr(word)}" placeholder="word">
@@ -1143,7 +1285,8 @@ $("confirmGo").onclick = async () => {
   $("confirmOverlay").hidden = true;
   buildRunning = true;
   $("go").disabled = true;
-  $("log").hidden = false;
+  $("buildBox").hidden = false;
+  $("logWrap").open = false;
   $("log").textContent = "starting\n";
   $("player").innerHTML = "";
   $("resultNote").innerHTML = "";
@@ -1181,11 +1324,49 @@ function showResult(r, fromEarlier) {
     : "";
 }
 
+function spinner() { return `<span class="spinner"></span>`; }
+
+function minutesAndSeconds(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+}
+
+/* The step list over the build log: which steps are done, which one runs now
+   and how far it is, from the progress the server reads out of the log. */
+function showBuildProgress(s) {
+  const p = s.progress, count = p.names.length;
+  const failed = !s.running && !!s.error;
+  const finished = !s.running && !s.error;
+  $("buildSteps").innerHTML = p.names.map((name, i) => {
+    const state = finished || i < p.step ? "ticked"
+      : i > p.step ? "" : failed ? "failed" : "now";
+    const part = state === "now" && p.detail
+      ? `<span class="part">${escapeAttr(p.detail)}</span>` : "";
+    return `<li class="${state}">${name}${part}</li>`;
+  }).join("");
+  const took = minutesAndSeconds(s.started ? Date.now() / 1000 - s.started : 0);
+  const percent = Math.round(100 * Math.min(count, p.step + (p.part ? p.part[0] / p.part[1] : 0))
+                             / count);
+  if (s.running) {
+    $("buildNow").className = "status warn";
+    $("buildNow").innerHTML = `${spinner()}Building the video: <b>${p.names[p.step] || "finishing"}</b>
+      &middot; ${took}<div class="bar"><div style="width:${percent}%"></div></div>`;
+  } else if (failed) {
+    $("buildNow").className = "status bad";
+    $("buildNow").innerHTML = `The build stopped at <b>${p.names[p.step] || "the end"}</b>:
+      ${escapeAttr(s.error)}`;
+    $("logWrap").open = true;
+  } else {
+    $("buildNow").className = "status ok";
+    $("buildNow").innerHTML = `Video built in ${took}.`;
+  }
+}
+
 function poll() {
   const timer = setInterval(async () => {
     const s = await fetch("/status").then(r => r.json());
     $("log").textContent = s.log.join("\n");
     $("log").scrollTop = $("log").scrollHeight;
+    if (s.kind === "build") showBuildProgress(s);
     if (!s.running) {
       clearInterval(timer);
       buildRunning = false;
@@ -1351,7 +1532,7 @@ async function generateVoice(ui) {
     const s = await fetch("/status").then(r => r.json());
     const last = s.log[s.log.length - 1] || "";
     if (s.running) {
-      ui.note("warn", `Generating the voice&hellip; <span style="opacity:.75">${last}</span>`);
+      ui.note("warn", `${spinner()}Generating the voice&hellip; <span style="opacity:.75">${last}</span>`);
       return;
     }
     clearInterval(timer);
@@ -1446,7 +1627,7 @@ $("previewMix").onclick = async () => {
    and the Docker probe is slow enough to be worth not repeating. */
 setInterval(() => {
   if (!document.hidden && !buildRunning) refreshKokoro(true);
-}, 6000);
+}, 3000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !buildRunning) refreshKokoro(true);
 });
@@ -1469,6 +1650,9 @@ $("dlsub").onclick = () => location.href = "/subs";
 /* Kokoro lives in Docker. Show whether it is up, and offer to start it, rather
    than letting a build discover it minutes in. */
 let kokoroChecking = false, lastKokoroCheck = 0;
+// kokoroBusy: Docker or Kokoro is on its way up, so check every tick to keep
+// the panel moving. kokoroStarting: our own Start click is still waiting.
+let kokoroBusy = false, kokoroStarting = false;
 
 /* Kokoro can go away underneath us - quitting Docker is enough - so the panel
    re-checks on a timer and whenever this tab is looked at again. `quiet` skips
@@ -1479,7 +1663,7 @@ async function refreshKokoro(quiet) {
   // so poll often and notice a disconnect quickly. When it is down the check
   // costs about 5s of `docker info`, so back right off. An explicit check
   // (not quiet) always goes through.
-  const wait = kokoroOK ? 5000 : 55000;
+  const wait = kokoroBusy ? 0 : kokoroOK ? 5000 : 55000;
   if (quiet && Date.now() - lastKokoroCheck < wait) return;
   kokoroChecking = true;
   lastKokoroCheck = Date.now();
@@ -1497,6 +1681,7 @@ async function checkKokoroOnce(quiet) {
   const s = await fetch("/kokoro?url=" + encodeURIComponent(typed))
     .then(r => r.json()).catch(() => ({api: false}));
   kokoroOK = !!s.api;
+  kokoroBusy = kokoroStarting || (!s.api && !!(s.starting || s.desktop_starting));
   // Only ever fill a field the user has left alone, so a typed URL survives.
   if (!typed && s.url) { $("kokoro").value = s.url; saveSession(); }
   if (s.api) {
@@ -1504,10 +1689,45 @@ async function checkKokoroOnce(quiet) {
       `<div class="status ok">Kokoro is running and answering.</div>`;
     return;
   }
+  if (s.starting) {
+    const step = s.starting;
+    const download = step.step === "download"
+      ? `<div class="hint">Kokoro is a large download, about 12 GB, and it happens only once.
+         You can keep working on the video meanwhile.</div>` : "";
+    const bar = step.total
+      ? `<div class="bar"><div style="width:${Math.round(100 * step.done / step.total)}%"></div></div>`
+      : "";
+    $("kokoroStatus").innerHTML =
+      `<div class="status warn">${spinner()}${escapeAttr(step.message)}${bar}${download}</div>`;
+    return;
+  }
+  // Our Start click has not reached Docker yet: keep its note rather than
+  // flashing the "not running" one back up.
+  if (kokoroStarting) return;
+  if (s.installed === false) {
+    $("kokoroStatus").innerHTML =
+      `<div class="status warn">Docker is not installed. Kokoro, the voice, runs inside Docker.
+         <a href="${escapeAttr(s.download)}" target="_blank" rel="noopener">Download Docker
+         Desktop</a>, install it and open it once, then check again.
+         <button class="mini" id="kokoroCheck" style="margin-left:10px">Check again</button></div>`;
+    $("kokoroCheck").onclick = () => refreshKokoro();
+    return;
+  }
+  if (s.desktop_starting) {
+    $("kokoroStatus").innerHTML = `<div class="status warn">${spinner()}Docker Desktop is
+       starting. Kokoro will be checked again as soon as it is up. If it seems stuck, Start
+       Kokoro waits for it and says what went wrong.
+       <button class="mini" id="kokoroStart" style="margin-left:10px">Start Kokoro</button></div>`;
+    $("kokoroStart").onclick = startKokoro;
+    return;
+  }
+  const notDownloaded = s.container === "missing" && s.image === false;
   const why = s.docker === false
-    ? "Kokoro is not answering, and Docker is not running either."
+    ? "Docker is closed, so Kokoro, the voice, cannot run. Start Kokoro opens Docker too."
     : (s.container === "missing"
-        ? "Kokoro is not answering, and no Kokoro container exists yet."
+        ? (notDownloaded
+            ? "Kokoro is not downloaded yet. It is about 12 GB and downloads once."
+            : "Kokoro is downloaded but not set up yet.")
         : (s.container === "running"
             ? (typed
                 ? "Nothing answered at the URL you typed, though a Kokoro container is running. "
@@ -1515,16 +1735,20 @@ async function checkKokoroOnce(quiet) {
                 : "The container is running but Kokoro is not answering yet.")
             : "Kokoro is not answering. The container is not started."));
   $("kokoroStatus").innerHTML =
-    `<div class="status bad">${why}
-       <button class="mini" id="kokoroStart" style="margin-left:10px">Start Kokoro</button></div>`;
+    `<div class="status warn">${why}
+       <button class="mini" id="kokoroStart" style="margin-left:10px">${notDownloaded
+         ? "Download and start Kokoro" : "Start Kokoro"}</button></div>`;
   $("kokoroStart").onclick = startKokoro;
 }
 
 async function startKokoro() {
-  $("kokoroStatus").innerHTML = `<div class="status warn">Starting Kokoro. If Docker Desktop
-     has to launch too this can take a minute or two.</div>`;
+  $("kokoroStatus").innerHTML = `<div class="status warn">${spinner()}Starting Kokoro. If Docker
+     Desktop has to launch too this can take a minute or two.</div>`;
+  // The answer only comes once Kokoro is up, so the timer shows each step meanwhile.
+  kokoroStarting = kokoroBusy = true;
   const r = await fetch("/kokoro/start", {method: "POST", body: "{}"})
     .then(r => r.json()).catch(() => ({ok: false, error: "The request failed."}));
+  kokoroStarting = kokoroBusy = false;
   if (r.ok) return refreshKokoro();
   $("kokoroStatus").innerHTML =
     `<div class="status bad">${r.error || "Could not start Kokoro."}
@@ -1559,7 +1783,7 @@ function applyOptions(o) {
   if (o.format) setFormat(o.format, false);
   if (o.ai_provider && AI_PROVIDERS[o.ai_provider]) {
     $("aiProvider").value = o.ai_provider;
-    $("aiModel").value = o.ai_model || "";
+    setAiModels([], o.ai_model || "");
     $("aiBase").value = o.ai_base || "";
     aiProviderChanged(true);
   }
@@ -1601,7 +1825,9 @@ async function boot() {
   if (st && st.running) {
     buildRunning = true;
     $("go").disabled = true;
-    $("log").hidden = false;
+    $("buildBox").hidden = false;
+    // A voice-only job has no build steps, so show its log instead.
+    $("logWrap").open = st.kind !== "build";
     poll();
   }
 }
