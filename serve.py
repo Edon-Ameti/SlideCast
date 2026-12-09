@@ -116,6 +116,24 @@ def log(message):
     JOB["log"].append(str(message))
 
 
+WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)),
+                   *(f"LPT{n}" for n in range(1, 10))}
+
+
+def plain_file_name(name, fallback):
+    """Just a file's own name, safe to save inside one folder.
+
+    Folders, drive letters ("D:x" would land on drive D), ".." and characters
+    Windows treats specially are taken out, so the file cannot end up anywhere
+    but the folder it is saved in.
+    """
+    name = re.split(r"[\\/]", str(name))[-1]
+    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
+    if name.split(".")[0].upper() in WINDOWS_DEVICES:
+        name = "_" + name
+    return name or fallback
+
+
 BUILD_STEPS = ["Voice engine", "Voice", "Slides", "Subtitles", "Video"]
 
 
@@ -161,8 +179,7 @@ def write_inputs(payload):
     assets_dir.mkdir(exist_ok=True)
     mapping = {}
     for name, b64 in payload.get("assets", {}).items():
-        safe = name.replace("\\", "/").split("/")[-1]
-        target = assets_dir / safe
+        target = assets_dir / plain_file_name(name, "asset")
         target.write_bytes(base64.b64decode(b64.split(",", 1)[-1]))
         mapping[name] = str(target.resolve())
     return mapping
@@ -218,7 +235,7 @@ def job(payload):
                    if MUSIC.exists() and any(MUSIC.glob("*")) else None),
             music_db=float(o.get("music_db", -20.0)),
             chrome=None,
-            ffmpeg=o.get("ffmpeg", "ffmpeg"),
+            ffmpeg="ffmpeg",          # never a program named by the request
         )
         if original_subs:
             # No word can be highlighted across two languages.
@@ -368,6 +385,20 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def request_is_ours(self):
+        """Only SlideCast's own page may use this server.
+
+        The Host check stops DNS rebinding (a web page whose address is made to
+        point here). The Origin check stops other web pages, and decks while
+        Chrome renders them (Origin "null"), from sending requests. Programs on
+        this computer send no Origin and are let through.
+        """
+        port = self.server.server_address[1]
+        ours = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        origin = self.headers.get("Origin")
+        return (self.headers.get("Host", "") in ours
+                and (origin is None or origin.removeprefix("http://") in ours))
+
     def send(self, code, body, ctype="application/json"):
         if isinstance(body, str):
             body = body.encode("utf-8")
@@ -420,6 +451,8 @@ class Handler(BaseHTTPRequestHandler):
             pass    # the player dropped this part to jump somewhere else
 
     def do_GET(self):
+        if not self.request_is_ours():
+            return self.send(403, json.dumps({"error": "only SlideCast's own page may ask"}))
         route = self.path.split("?")[0]
         if route == "/":
             return self.send(200, (HERE / "ui.html").read_text(encoding="utf-8"),
@@ -492,6 +525,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(404, json.dumps({"error": "no such route"}))
 
     def do_POST(self):
+        if not self.request_is_ours():
+            return self.send(403, json.dumps({"error": "only SlideCast's own page may ask"}))
         length = int(self.headers.get("Content-Length", 0))
         payload = json.loads(self.rfile.read(length) or b"{}")
         route = self.path.split("?")[0]
@@ -644,7 +679,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"error": "That build predates CapCut export. Build again."}))
             try:
                 out = capcut.write(
-                    payload.get("name") or "SlideCast",
+                    plain_file_name(payload.get("name") or "", "SlideCast"),
                     r["pngs"], r["slide_durations"],
                     [tuple(c) for c in r["voice_clips"]],
                     [tuple(e) for e in r["events"]],
@@ -674,13 +709,13 @@ class Handler(BaseHTTPRequestHandler):
             MUSIC.mkdir(parents=True, exist_ok=True)
             for old in MUSIC.glob("*"):
                 old.unlink()
-            name = (payload.get("name") or "music.mp3").replace("\\", "/").split("/")[-1]
+            name = plain_file_name(payload.get("name") or "", "music.mp3")
             (MUSIC / name).write_bytes(
                 base64.b64decode(payload["data"].split(",", 1)[-1]))
             return self.send(200, json.dumps({"ok": True, "name": name}))
 
         if route == "/music/pick":
-            name = (payload.get("name") or "").replace("\\", "/").split("/")[-1]
+            name = plain_file_name(payload.get("name") or "", "")
             source = LIBRARY / name
             if not name or not source.is_file():
                 return self.send(200, json.dumps({"ok": False, "error": "No such track."}))
