@@ -389,8 +389,9 @@ def _ensure(log, wait_docker, wait_api, may_start_desktop):
             if failed:
                 return {"ok": False, "error": failed}
         _report(log, "container", f"No Kokoro container yet, creating {CONTAINER}")
+        # 127.0.0.1: only this computer can reach Kokoro, not others on the network.
         result = _docker("run", "-d", "--name", CONTAINER,
-                         "-p", f"{DEFAULT_PORT}:{DEFAULT_PORT}", IMAGE, timeout=120)
+                         "-p", f"127.0.0.1:{DEFAULT_PORT}:{DEFAULT_PORT}", IMAGE, timeout=120)
         if not result or result.returncode != 0:
             return {"ok": False, "error": "docker run failed: " +
                     (result.stderr.strip() if result else "no response from docker")}

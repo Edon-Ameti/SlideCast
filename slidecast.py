@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib import request as urlrequest
 
@@ -531,22 +532,36 @@ def render_slides(html_path, assets, outdir, chrome, log, design_width=1536,
     outdir.mkdir(parents=True, exist_ok=True)
     work = outdir / "_html"
     work.mkdir(exist_ok=True)
-    # Without its own profile dir, a headless launch is swallowed by an
-    # already-running Chrome: it exits 0 and writes no PNG.
-    profile = (outdir / "_chrome").resolve()
     for stale in outdir.glob("*.png"):
         stale.unlink()
     steps_per_slide = steps_per_slide or [0] * total
-    paths = []
-    for index in range(total):
-        steps = steps_per_slide[index] if index < len(steps_per_slide) else 0
-        paths.append([])
-        for state in range(steps + 1):
+    pictures = [(index, state, steps_per_slide[index] if index < len(steps_per_slide) else 0)
+                for index in range(total)
+                for state in range((steps_per_slide[index]
+                                    if index < len(steps_per_slide) else 0) + 1)]
+
+    def picture(job):
+        index, state, steps = job
+        # Without its own profile dir, a headless launch is swallowed by an
+        # already-running Chrome: it exits 0 and writes no PNG. One per picture,
+        # because Chromes running side by side cannot share one.
+        profile = (outdir / "_chrome" / f"{index}-{state}").resolve()
+        return render_one(html, index, state, steps, work, outdir, chrome, profile,
+                          design_width, width, viewport)
+
+    # Most of each picture is Chrome starting up, so a few at once is faster.
+    # Logged in slide order as each finishes, so the progress never goes back.
+    paths = [[] for _ in range(total)]
+    with ThreadPoolExecutor(RENDER_AT_ONCE) as pool:
+        for (index, state, steps), future in zip(pictures, [pool.submit(picture, job)
+                                                            for job in pictures]):
+            paths[index].append(future.result())
             log(f"  rendering slide {index + 1}/{total}"
                 + (f", step {state}/{steps}" if steps else ""))
-            paths[-1].append(render_one(html, index, state, steps, work, outdir, chrome,
-                                        profile, design_width, width, viewport))
     return paths
+
+
+RENDER_AT_ONCE = 4
 
 
 def render_one(html, index, state, steps, work, outdir, chrome, profile,
@@ -884,7 +899,7 @@ def assemble(build, segments, total, opts, log):
 
     command += ["-filter_complex", graph,
                 "-map", f"[{last}]", "-map", audio_map,
-                "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "18",
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k",
                 "-t", f"{total:.3f}",

@@ -54,8 +54,10 @@ def options_for(folder, deck, script):
             name = key.lstrip("-").replace("-", "_")
             # ffmpeg and chrome are programs the build runs: a folder someone
             # else made must not be able to pick them.
-            if not hasattr(opts, name) or name in ("deck", "script", "out", "build",
-                                                   "ffmpeg", "chrome"):
+            if name in ("ffmpeg", "chrome"):
+                raise ValueError(f"settings.json cannot choose the {name} program. Put it on "
+                                 "PATH instead, or pass --" + name + " to slidecast.py.")
+            if not hasattr(opts, name) or name in ("deck", "script", "out", "build"):
                 raise ValueError(f"settings.json: there is no setting called {key!r}")
             if name in PATH_SETTINGS and value and not Path(value).is_absolute():
                 value = str(folder / value)

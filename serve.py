@@ -715,9 +715,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({"ok": True, "name": name}))
 
         if route == "/music/pick":
-            name = plain_file_name(payload.get("name") or "", "")
+            # Only a name the library actually holds, so nothing outside it is read.
+            name = payload.get("name") or ""
+            tracks = {f.name for f in LIBRARY.glob("*")} if LIBRARY.is_dir() else set()
             source = LIBRARY / name
-            if not name or not source.is_file():
+            if name not in tracks or not source.is_file():
                 return self.send(200, json.dumps({"ok": False, "error": "No such track."}))
             MUSIC.mkdir(parents=True, exist_ok=True)
             for old in MUSIC.glob("*"):

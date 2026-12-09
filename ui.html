@@ -49,6 +49,13 @@
   .status + .status{margin-top:8px}
   .status:empty{display:none}
   .status a{color:var(--orange2)}
+  details.more{margin-top:18px}
+  details.more > summary,details.advanced > summary{cursor:pointer;color:var(--muted);
+       font-size:13px;font-weight:700}
+  details.more > summary{padding:14px 18px;border:1px solid var(--line);border-radius:10px;
+       background:var(--panel);letter-spacing:.04em}
+  details.more[open] > summary{margin-bottom:0}
+  details.advanced{margin-bottom:16px}
   /* Loaders: a spinner for "working on it", a bar where the work can be counted. */
   @keyframes spin{to{transform:rotate(360deg)}}
   .spinner,button.busy::before{content:"";display:inline-block;width:11px;height:11px;
@@ -156,6 +163,14 @@
      subtitles are derived from the narration itself.</p>
 
   <div class="panel">
+    <h2>Format</h2>
+    <p class="hint" style="margin:-6px 0 12px">The shape of the video. Pick it first: the AI writer
+       and the build both use it.</p>
+    <div id="formatPick" class="grid g4" style="margin-bottom:6px"></div>
+    <div id="formatNote"></div>
+  </div>
+
+  <div class="panel">
     <h2>Write with AI &middot; optional</h2>
     <p class="hint" style="margin:-6px 0 15px">Give a topic or paste your notes, and an AI writes
        the slides and the narration for you to check. It uses <b>your own API key</b>, so the AI
@@ -181,7 +196,7 @@
       <div><label>Number of slides</label>
         <input type="number" id="aiSlides" value="6" min="2" max="15"></div>
     </div>
-    <p class="hint">The slides are made in the shape picked under Build &rarr; Format, and fit any
+    <p class="hint">The slides are made in the shape picked under Format above, and fit any
        of the four.</p>
     <div class="row" style="margin-top:6px">
       <button class="btn primary" id="aiWrite">Write the deck</button>
@@ -290,6 +305,9 @@
     <div id="voicePlayer"></div>
     <div id="kokoroStatus"></div>
   </div>
+
+  <details class="more" id="moreSettings">
+  <summary>More settings &middot; music, subtitles, pauses and fades</summary>
 
   <div class="panel">
     <h2>4 &middot; Music</h2>
@@ -401,13 +419,13 @@
     </div>
     <div id="fadeNote"></div>
   </div>
+  </details>
 
   <div class="panel">
     <h2>8 &middot; Build</h2>
-    <label>Format</label>
-    <div id="formatPick" class="grid g4" style="margin-bottom:6px"></div>
-    <div id="formatNote" style="margin-bottom:16px"></div>
-    <div class="grid g4" style="margin-bottom:16px">
+    <details class="advanced">
+    <summary>Advanced: frame rate, deck design width, fades in the MP4</summary>
+    <div class="grid g4" style="margin:12px 0 4px">
       <div><label>Frame rate (fps)</label><input type="number" id="fps" value="30"></div>
       <div id="designWidthWrap"><label>Deck design width (px)</label>
         <select id="design_width">
@@ -419,6 +437,7 @@
         <select id="with_fades"><option value="1" selected>Yes</option>
         <option value="0">No, do them in CapCut</option></select></div>
     </div>
+    </details>
     <div class="row">
       <button class="btn primary" id="go" disabled>Build video</button>
       <button class="btn secondary" id="dl" hidden>Download MP4</button>
@@ -474,7 +493,7 @@
     <h3>Edit voiceover script</h3>
     <p class="why">Saving updates the script SlideCast will use for this build. Your browser cannot
        write back to the original file, so use Save and download to keep the change on disk.</p>
-    <textarea id="editBox" spellcheck="false"></textarea>
+    <textarea id="editBox" spellcheck="false" aria-label="Voiceover script"></textarea>
     <div class="foot">
       <button class="mini" id="editCancel">Cancel</button>
       <button class="mini" id="editSaveFile">Save and download</button>
@@ -736,13 +755,29 @@ $("aiWrite").onclick = async () => {
   return true;
 };
 
+/* The labels sit beside their fields rather than around them, so link each
+   one to its field: screen readers then say what a field is for, and clicking
+   a label puts the cursor in its field. A field with no id gets the label's
+   words as its name instead. */
+function linkLabels(root) {
+  root.querySelectorAll("label:not([for])").forEach(label => {
+    // The field right after the label, or the first one inside what follows it.
+    const next = label.nextElementSibling;
+    const field = next && (next.matches("input, select, textarea")
+                           ? next : next.querySelector("input, select, textarea"));
+    if (!field) return;
+    if (field.id) label.htmlFor = field.id;
+    else field.setAttribute("aria-label", label.textContent.trim());
+  });
+}
+
 /* Every field edits aiDeck directly, so Use this sends exactly what is shown. */
 function renderAiReview() {
   $("aiReview").hidden = !aiDeck;
   if (!aiDeck) return;
   $("aiSlidesList").innerHTML = aiDeck.slides.map((s, i) => `
     <div class="card">
-      <h4>Slide ${i + 1} &middot; ${s.kind}</h4>
+      <h4>Slide ${i + 1} &middot; ${escapeAttr(s.kind)}</h4>
       <div class="grid g3">
         <div><label>Label</label><input type="text" data-i="${i}" data-f="label"
              value="${escapeAttr(s.label || "")}"></div>
@@ -757,6 +792,7 @@ function renderAiReview() {
       <label style="margin-top:10px">Narration</label>
       <textarea class="ta" rows="4" data-i="${i}" data-f="narration">${escapeAttr(s.narration || "")}</textarea>
     </div>`).join("");
+  linkLabels($("aiSlidesList"));
   document.querySelectorAll("#aiSlidesList [data-f]").forEach(el => {
     el.oninput = () => {
       const slide = aiDeck.slides[el.dataset.i];
@@ -955,6 +991,7 @@ function updateFadeNote() {
     A ${f}s fade needs at least <b>${need.toFixed(2)}s</b> of pause between slides, so the black
     lands in silence and never covers a word. Yours is <b>${gap}s</b>${ok ? "." :
     " &mdash; raise it in Pauses, or shorten the fade."}</div>`;
+  if (!ok) $("moreSettings").open = true;
 }
 
 const readText = f => new Promise(res => {
@@ -1051,13 +1088,13 @@ function renderAssets() {
       // supplied show its name instead of an input that looks empty.
       const picker = have
         ? `<div class="done"><span class="tick">&#10003;</span>
-             <span class="fname">${assetNames[name] || "added"}</span></div>`
-        : `<input type="file" data-name="${name}" class="af" accept="image/*">`;
+             <span class="fname">${escapeAttr(assetNames[name] || "added")}</span></div>`
+        : `<input type="file" data-name="${escapeAttr(name)}" class="af" accept="image/*">`;
       return `<div class="asset">
-        <code>${name}</code>
+        <code>${escapeAttr(name)}</code>
         ${picker}
         <button class="mini danger ar${have ? "" : " invisible"}"
-                data-name="${name}">Remove</button>
+                data-name="${escapeAttr(name)}">Remove</button>
       </div>`;
     }).join("");
 
@@ -1219,8 +1256,8 @@ function preflight() {
   const f = FORMATS[currentFormat];
   const rows = [
     ["Format", `${currentFormat} &mdash; ${f.size[0]}&times;${f.size[1]}`],
-    ["Deck", `${deckName} &mdash; ${report.slides} slides`],
-    ["Script", `${scriptName} &mdash; ${sentences} sentences to speak`],
+    ["Deck", `${escapeAttr(deckName)} &mdash; ${report.slides} slides`],
+    ["Script", `${escapeAttr(scriptName)} &mdash; ${sentences} sentences to speak`],
     ["Screenshots", missing.length
         ? `${supplied} of ${missing.length} supplied` : "all resolved automatically"],
     ["Voice", `${o.voice} at ${o.speed}&times; speed`],
@@ -1414,7 +1451,7 @@ async function pickCapcutFolder() {
   const r = await fetch("/capcut/folder", {method: "POST", body: "{}"})
     .then(x => x.json()).catch(() => ({ok: false, error: "The chooser failed to open."}));
   if (!r.ok && r.error) {
-    $("capcutFolder").innerHTML = `<div class="status bad">${r.error}</div>`;
+    $("capcutFolder").innerHTML = `<div class="status bad">${escapeAttr(r.error)}</div>`;
     setTimeout(refreshCapcutFolder, 3000);
     return;
   }
@@ -1434,14 +1471,14 @@ $("capcut").onclick = async () => {
   btn.textContent = "Send to CapCut";
   if (!r.ok) {
     $("resultNote").innerHTML =
-      `<div class="status bad">${r.error || "Could not write the draft."}</div>`;
+      `<div class="status bad">${escapeAttr(r.error || "Could not write the draft.")}</div>`;
     return;
   }
   const renamed = r.name && r.name !== name;
   $("resultNote").innerHTML =
     `<div class="status ${renamed ? "warn" : "ok"}">CapCut draft written as
-      <b>${r.name || name}</b>.${renamed
-        ? ` A draft called <b>${name}</b> already existed, so this one was given a new name rather
+      <b>${escapeAttr(r.name || name)}</b>.${renamed
+        ? ` A draft called <b>${escapeAttr(name)}</b> already existed, so this one was given a new name rather
             than replacing it.`
         : (r.overwritten ? " It replaced the draft that had that name." : "")}
       Its media is copied into the draft, so rebuilding here will not break it.</div>`;
@@ -1456,13 +1493,13 @@ function musicNote(cls, html) {
 $("musicFile").onchange = async e => {
   const f = e.target.files[0];
   if (!f) return;
-  musicNote("", `Uploading ${f.name}…`);
+  musicNote("", `Uploading ${escapeAttr(f.name)}…`);
   const data = await readData(f);
   const r = await fetch("/music", {method: "POST",
     body: JSON.stringify({name: f.name, data})}).then(x => x.json());
   $("musicFile").value = "";
   refreshMusic();
-  musicNote("ok", `<b>${r.name}</b> loaded. Generate the voice, then preview the mix.`);
+  musicNote("ok", `<b>${escapeAttr(r.name)}</b> loaded. Generate the voice, then preview the mix.`);
 };
 
 $("musicRemove").onclick = async () => {
@@ -1480,33 +1517,33 @@ async function refreshMusic() {
     (lib.tracks || []).map(f => {
       const label = f.replace(/\.[^.]+$/, "");
       const sel = s.name === f ? " selected" : "";
-      return `<option value="${f}"${sel}>${label}</option>`;
+      return `<option value="${escapeAttr(f)}"${sel}>${escapeAttr(label)}</option>`;
     }).join("");
   // A track that was uploaded rather than picked from the library.
   if (s.name && !(lib.tracks || []).includes(s.name)) {
     pick.insertAdjacentHTML("beforeend",
-      `<option value="" selected>${s.name} (uploaded)</option>`);
+      `<option value="" selected>${escapeAttr(s.name)} (uploaded)</option>`);
   }
   $("musicChip").hidden = !s.name;
   $("musicName").textContent = s.name || "";
   $("musicLibNote").innerHTML = (lib.tracks || []).length
     ? `<p class="hint">These beds are generated by SlideCast, so there is no licence to worry
        about. They are plain on purpose &mdash; meant to sit under a voice, not to be listened to.
-       Drop your own files in <code>${lib.folder}</code> and they appear here too.</p>`
+       Drop your own files in <code>${escapeAttr(lib.folder)}</code> and they appear here too.</p>`
     : `<p class="hint">No tracks in the library yet. Put audio files in
-       <code>${lib.folder}</code> and they will appear here.</p>`;
+       <code>${escapeAttr(lib.folder)}</code> and they will appear here.</p>`;
   return s;
 }
 
 $("musicPick").onchange = async e => {
   const name = e.target.value;
   if (!name) return;
-  musicNote("", `Loading ${name}…`);
+  musicNote("", `Loading ${escapeAttr(name)}…`);
   const r = await fetch("/music/pick", {method: "POST", body: JSON.stringify({name})})
     .then(x => x.json()).catch(() => ({ok: false, error: "Could not load that track."}));
   await refreshMusic();
   musicNote(r.ok ? "ok" : "bad", r.ok
-    ? `<b>${r.name}</b> loaded. Generate the voice if you have not, then preview the mix.`
+    ? `<b>${escapeAttr(r.name)}</b> loaded. Generate the voice if you have not, then preview the mix.`
     : (r.error || "Could not load that track."));
   $("musicPlayer").innerHTML = "";
 };
@@ -1532,7 +1569,7 @@ async function generateVoice(ui) {
     const s = await fetch("/status").then(r => r.json());
     const last = s.log[s.log.length - 1] || "";
     if (s.running) {
-      ui.note("warn", `${spinner()}Generating the voice&hellip; <span style="opacity:.75">${last}</span>`);
+      ui.note("warn", `${spinner()}Generating the voice&hellip; <span style="opacity:.75">${escapeAttr(last)}</span>`);
       return;
     }
     clearInterval(timer);
@@ -1571,7 +1608,7 @@ $("genVoice").onclick = async () => {
     const s = await fetch("/status").then(r => r.json());
     const last = s.log[s.log.length - 1] || "";
     if (s.running) {
-      musicNote("warn", `Generating the voice&hellip; <span style="opacity:.75">${last}</span>`);
+      musicNote("warn", `Generating the voice&hellip; <span style="opacity:.75">${escapeAttr(last)}</span>`);
       return;
     }
     clearInterval(timer);
@@ -1587,7 +1624,7 @@ $("genVoice").onclick = async () => {
 $("playTrack").onclick = async () => {
   const s = await fetch("/music/state").then(r => r.json()).catch(() => ({}));
   if (!s.name) return musicNote("bad", "No track loaded. Choose one or load your own first.");
-  musicNote("ok", `Playing <b>${s.name}</b> end to end, at full volume &mdash; this is the track
+  musicNote("ok", `Playing <b>${escapeAttr(s.name)}</b> end to end, at full volume &mdash; this is the track
      itself, not the mix.`);
   $("musicPlayer").innerHTML =
     `<audio controls autoplay style="width:100%;margin-top:12px"
@@ -1751,7 +1788,7 @@ async function startKokoro() {
   kokoroStarting = kokoroBusy = false;
   if (r.ok) return refreshKokoro();
   $("kokoroStatus").innerHTML =
-    `<div class="status bad">${r.error || "Could not start Kokoro."}
+    `<div class="status bad">${escapeAttr(r.error || "Could not start Kokoro.")}
        <button class="mini" id="kokoroStart" style="margin-left:10px">Try again</button></div>`;
   $("kokoroStart").onclick = startKokoro;
 }
@@ -1832,6 +1869,7 @@ async function boot() {
   }
 }
 
+linkLabels(document);
 boot();
 </script>
 </body>

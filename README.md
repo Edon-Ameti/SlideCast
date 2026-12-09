@@ -291,7 +291,9 @@ copy still in progress is not built half-finished. A failure writes
 and exits, for running from a scheduler.
 
 An optional `settings.json` in the folder changes any setting, using the
-command line's names. Files it names are read relative to the folder:
+command line's names, except the programs a build runs (`ffmpeg`, `chrome`): a
+folder someone else made must not be able to pick those. Files it names are
+read relative to the folder:
 
 ```json
 {"voice": "am_adam", "format": "short", "music": "bed.mp3", "music_db": -22}
@@ -352,7 +354,7 @@ built-in one.
 
 ## Formats: video, Short, square or portrait
 
-**Build &rarr; Format** picks the shape:
+**Format**, at the top of the page, picks the shape:
 
 | Format | Size | For |
 |---|---|---|
